@@ -1,0 +1,54 @@
+{
+  "name": "@heartacker/dsh-geek-workbench-ui",
+  "version": "1.0.0",
+  "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、侧栏细节",
+  "type": "module",
+  "license": "MIT",
+  "author": "heartacker <heartacker@outlook.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/heartacker/dsh-geek-workbench-ui.git"
+  },
+  "homepage": "https://github.com/heartacker/dsh-geek-workbench-ui#readme",
+  "bugs": "https://github.com/heartacker/dsh-geek-workbench-ui/issues",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "titlebar",
+    "tabs",
+    "chat-width",
+    "geek",
+    "ui",
+    "workbench"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./client.styles": "./client.styles.js",
+    "./client.chatwidth": "./client.chatwidth.js",
+    "./qrcode-vendor": "./qrcode-vendor.cjs"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "client.styles.js",
+    "client.chatwidth.js",
+    "qrcode-vendor.cjs",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}
