@@ -1,0 +1,228 @@
+# @heartacker/dsh-geek-workbench-ui — DSH 极客 UI 工作台
+
+DeepSeek Harness **桌面版（Windows）**的极客 UI 工作台：标题栏、会话 Tab 条、
+聊天宽度、侧栏细节、手机访问二维码。客户端半（client.js）负责全部界面定制，
+宿主半（index.js）注册 web-server 路由托管手机访问的 web 实例。
+
+![DSH 极客 UI 工作台](docs/screenshot.png)
+
+## 功能总览
+
+```mermaid
+flowchart LR
+    subgraph TABS["会话 Tab 条 · 三区模型"]
+        R["⟳ 运行区"] --> U["● 完成区"] --> B["已读区 新→老"] --> D["⋯ 折叠"]
+    end
+    subgraph LOOP["任务闭环"]
+        N["✅/❓ 系统通知"] -->|点击| J["dsh://open 唤窗<br/>直达会话"]
+    end
+    subgraph MOD["模块"]
+        E["client.js 入口"] --> S1["styles"]
+        E --> S2["chatwidth"]
+    end
+```
+
+```mermaid
+flowchart TD
+    A["会话开跑"] -->|"进运行区末尾"| R["⟳ 运行区（入序稳定）"]
+    R -->|跑完| U["● 完成区（入序稳定）"]
+    U -->|点开看完| B["已读区头部（最新位）"]
+    B -->|沉底/放不下| D["⋯ 折叠（候传区）"]
+    B -->|再发一条| R
+    D -->|⋯ 点开| B
+```
+
+```mermaid
+sequenceDiagram
+    participant M as 主 agent
+    participant K as 子 agent
+    participant U as 你
+    M->>U: ✅ 完成 / ❓ 待交互（系统通知，可点击）
+    K->>U: ✅ 子代理完成（聚合提示，被动）
+    U->>U: 点击通知 → dsh://open 唤窗 + 直达会话
+    Note over M,U: 无人陪伴的问题 5 分钟后放行 agent（timed 模式）<br/>晚到的回答记入投影，下一轮可见
+```
+
+## 功能
+
+1. **高度压缩**：32px ↔ 44px 两档（原版固定 40px），开关收在 ☰ 菜单
+   「外观」节。控件条高度取 `min(带高, 40px)`，中心锁定 WCO 按钮线；
+   超过 40px 时侧栏品牌行跟随变量同步变高。刷新后恢复默认 40px。
+2. **控件条**：标题栏右侧、WCO 按钮左边 `[左栏][右栏][📶][🌼][主题][☰]`，
+   fixed + no-drag：
+   - 左右栏切换 = VS Code 风格面板 SVG 图标（描边矩形 + 填充条，
+     填充条亮度 = 栏可见性）；右栏走 `ctx.sidebarRight.toggleExpanded()`
+     （与 Ctrl+Alt+B 同一命令路径），状态用 `isExpanded()` 查询；
+   - 📶 / 🌼 = 手机访问（见下节）；
+   - 主题：浅色 / 深色（条上直切）/ 跟随系统（菜单）；
+   - ☰ 菜单：导航 + 外观（主题 / 标题栏高度）+ 宽度五档。
+3. **聊天宽度（吸收自 dsh-chat-width）**：覆盖
+   `[data-conversation-content]` 上的 `--dsh-chat-content-width`，
+   五档（默认 / 1080 / 1200 / 1440 / 全宽），偏好存
+   `localStorage['dsh.chatWidth.mode']`。三个入口：会话头 ⇔ 按钮
+   （点击下一档、Shift+点击上一档）、设置 → 通用 → 聊天宽度行、
+   ☰ 菜单「宽度」节。集成面 `window.__dshChatWidth` 保持原 API。
+4. **会话 Tab 条（三区模型）**：官方标题菜单右侧，
+   `[运行区 ⟳][完成区 ●][已读区][⋯ 折叠区]`，主会话 tab（最多 6 字标题）：
+   - **智能标签**：剥行首装饰、截到首个强标点再按字数截断（6 字满宽）；
+   - **位置 = 状态机投影**：越靠右越旧。会话开跑 → 运行区末尾；
+     跑完未读 → 完成区；点开看完 → 已读区头部；再发消息 → 回运行区。
+     区内永不重排，切换会话只移动高亮；
+   - **折叠区** = ⋯ 下拉：放不下的老年份已读会话沉在这里，
+     点开即复活到已读区头部（候传区，不是垃圾桶）；
+   - 运行中 = 旋转图标；子代理在跑 = 虚线旋转；跑完未看 = 绿点；
+     **完成已读不带图标**（位置让给文字）；
+   - 每个 tab 一圈 1px 描边（color-mix 派生），当前会话 = 主题色描边；
+   - 空间不足：运行+完成区统一缩字 6→1、按「完成区尾→运行区尾」省略
+     （当前绝不省）；已读区仅在 ≥2 字舒适宽度时补位，从最老一侧裁剪；
+   - 三条队列分别 localStorage 持久化；当前子代理会话临时插在其父
+     tab 右侧，切走即回归只显父；
+   - 有子代理的 tab 带 ▸（紧贴标题），点开列出全部子代理，
+     名字取父会话 `subagentCatalog` 投影（未加载时后台
+     `refreshProjections` 自动补齐）。
+5. **⋯ 下拉**：全部主会话（当前 ✓、运行中/未读排前）+ 展开的子代理树
+   + 「打开会话列表」入口；点击任意行即 `ctx.uiWorkspace.openSession()` 切换。
+6. **侧栏状态圈行尾化**（官方 UI 微调）：左侧栏会话行的运行/完成状态圈
+   从行首（与父级树图标抢对齐线）挪到行尾，树干对齐；时间戳/图钉让位。
+   依赖官方构建哈希类名 `wnFoaW_*`，大版本更新后需复核。
+5. **手机访问**：📶（局域网）/ 🌼（蒲公英）弹出二维码面板
+   （URL + 二维码 + 浏览器打开 + 停止服务）。宿主半负责拉起或接管
+   `dsh --profile web` 实例（detached，随宿主存活；进程死亡自动重建），
+   URL 经 `ctx.connection.authenticatedUrl()` 带进程 token。
+   手机端可以列会话、打开未被占用的会话；**正在被桌面端打开的会话受
+   单写者文件锁保护**（`session/writer-held`），这是 DSH 的设计而非本插件限制。
+
+7. **输入历史（↑↓ 翻页）**：输入框内 ↑↓ 默认移动光标（视觉行，折行正确）；
+     到第一行再 ↑ = 上一条已发消息（光标落行首），到最后一行再 ↓ =
+     下一条（落行尾），连按即链式回溯/返回，走到底还原草稿。修改召回内容即刻脱钩为新草稿（↑↓ 只暂存不覆盖，↓ 到底取回修改版），原样重发不产生重复条目。
+     历史 = 发送捕获 + 每会话 localStorage 50 条；IME 组合与
+     修饰键组合全放行。事后验证法：不拦截官方移动，光标没动
+     才翻页——与官方行为零冲突；
+8. **任务完成通知 + 监控面板**：
+   - 长任务跑完（非当前会话）→ 系统级通知（会话名，8 秒自灭），
+     未读绿点轻脉冲提醒；☰ 菜单「通知」节可关；
+   - ☰ → 导航 → 监控面板：右上悬浮任务台，实时列运行中/待查看会话
+     （含子代理在跑的父），当前高亮，点行即切——并排监控的轻量形态。
+9. **Ctrl+Tab 快速切换器**：按住 Ctrl 敲 Tab 弹出会话列表（三区序 +
+     状态图标 + 工作区后缀），高亮停在当前会话；Tab（Shift 反向）或
+     ↑↓ 移动（无需按住 Ctrl）；松开 Ctrl：动过 → 切走，没动过 →
+     列表留驻继续浏览；直接打字即模糊过滤（拼音全拼/首字母/原文，
+     「zj / 总结 / 总下 / zongjie」皆命中，数据块 client.pinyin.js），
+     🔍 唤出输入框可 IME 中文；面板顶部常显当前工作区名（侧栏隐藏时定位）；
+     Enter 立即确认，Esc 取消；子代理按父位计；
+
+## Ctrl+Tab 快速切换器交互图
+
+```mermaid
+flowchart TD
+    A["Ctrl+Tab 按住Ctrl敲Tab"] --> B["列表弹出<br/>焦点 = 当前 tab"]
+    B -->|"没动过就松 Ctrl"| C["列表留驻<br/>继续浏览"]
+    B -->|"Tab / Shift+Tab / ↑↓"| D["焦点移动<br/>无需按住 Ctrl"]
+    C -->|"Tab / ↑↓"| D
+    B -->|"直接打字"| G["即时过滤<br/>拼音 / 首字母 / 原文"]
+    C -->|"直接打字"| G
+    G -->|"继续打字 / Backspace 删词"| G
+    G -->|"删空查询"| C
+    G -->|"🔍 按钮"| H["输入框模式<br/>可 IME 中文"]
+    H -->|"输入过滤"| G
+    G -->|"Tab / ↑↓（过滤结果内走位）"| D
+    H -->|"Tab / ↑↓"| D
+    D -->|"松开 Ctrl（动过）"| E["切走 ✓"]
+    D -->|"Enter"| E
+    B -->|"Esc / 点背景"| F["取消关闭"]
+    C -->|"Esc"| F
+    G -->|"Esc"| F
+    H -->|"Esc"| F
+```
+
+过滤匹配一词四路：
+
+| 输入 | 命中方式 | 示例（帮我总结一下） |
+|---|---|---|
+| `zj` | 首字母子序列 | **z**ong **j**ie |
+| `zongjie` | 全拼连续 / 子序列 | zong + jie |
+| `总结` | 原文连续 | 直接包含 |
+| `总下` | 原文字序列 | 总…下（跳字有序） |
+
+英文标题与工作区名同样参与匹配；直接打字仅限 ASCII，中文经 🔍 输入框（IME）输入。
+
+## 安装
+
+需要 Windows 桌面版 DSH（标题栏定制依赖 Windows caption overlay）。
+
+**方式一：GitHub 直装**（让 agent 执行，或用 plugin_manager）：
+
+```
+install_bundle  github:heartacker/dsh-geek-workbench-ui
+```
+
+无构建步骤：`client.js` 即源码即产物，git 安装即用。
+
+**方式二：本地路径**（clone 后）：
+
+```
+git clone https://github.com/heartacker/dsh-geek-workbench-ui.git
+install_bundle  <clone 的路径>
+```
+
+## 建议搭配：ask_user_question timed 模式
+
+本插件的 ❓ 待交互通知与 DSH 官方的 `tool-ask-user` timed 模式是天生一对。
+默认（legacy）模式下问题会无限阻塞会话；开启 timed 后，无人陪伴的问题
+在超时后放行 agent 继续独立工作（Turn 不中止、问题保持可回答、晚到的
+回答记入投影，agent 下一轮可见；用户打开问题卡时倒计时自动暂停）。
+
+在 profile 的 `cordis.patch.yml` 加一行插件配置：
+
+```yaml
+- id: tool-ask-user
+  name: "@deepseek-ai/dsh-tool-ask-user"
+  config:
+    mode: timed
+    timeout: 300   # 秒；-1 = 无限等；模型可在单次调用自行覆盖
+```
+
+注意：仅对配置生效后**新建的会话**生效（老会话的工具绑定是启动时锁定的）。
+
+## 手机访问网络配置
+
+网络清单从 `~/.dsh/titlebar-tools-web.json` 的 `networks` 键读取，
+每项 `{ "label": "显示名", "ip": "0.0.0.0", "port": 3080 }`：
+`lan`（📶）与 `pgy`（🌼）两个按钮固定对应这两个键。未配置时自动探测
+局域网 IPv4（排除 VPN / 链路本地段）作为 `lan`；VPN 网络无法可靠探测，
+需要时手工写入。示例：
+
+```json
+{
+  "networks": {
+    "lan": { "label": "WiFi", "ip": "192.168.1.100", "port": 3080 },
+    "pgy": { "label": "蒲公英", "ip": "172.16.10.10", "port": 3081 }
+  }
+}
+```
+
+实例状态（pid + url）持久化在同一文件；同一网络并发请求共享一次拉起。
+
+## 代码结构
+
+```
+client.js            入口：inject 声明 + async apply 装配（bar/tab/通知/监控核心 ~1100 行）
+client.styles.js     样式模块：全部 CSS 字符串（纯数据）
+client.chatwidth.js  聊天宽度模块：模式表 + API + 官方槽位组件（自包含）
+```
+
+模块经官方 chunk 通道装载（`await require.async('./client.xxx.js')`），
+文件名受加载器 `CLIENT_CHUNK` 约束：扁平、包根目录、`client.*.js` 命名。
+同步 `require('./x')` 不支持相对路径——这是平台约束，不是风格选择。
+
+## 已知限制
+
+- 仅 Windows 桌面版：WCO 对齐、`taskkill` 进程树清理都是 Windows 专属；
+  窄窗口（<700px）控件条与 Tab 条自动隐藏。
+- 宿主半改动（index.js）不热更：改完 touch profile 的 `cordis.patch.yml`
+  触发 Loader 重载；client.js 热更约 0.5-1s。
+- 手机打开被桌面占用的会话会提示「当前会话已被占用」（单写者锁）。
+
+## 版本
+
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。
