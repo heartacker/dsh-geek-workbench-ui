@@ -56,13 +56,18 @@
           const bar = document.createElement('div')
           bar.className = 'dsh-ctb-bar'
 
-          /* ---- 顶层按钮：主题 ---- */
+          /* ---- 顶层按钮：主题（纯单色图标，无文字）---- */
+          const THEME_SUN_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
+          const THEME_MOON_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.5 5.5 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
+          const MENU_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
+          const BELL_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8v2.2c0 .9-.4 1.7-1.1 2.2l-.3.3h10.4l-.3-.3c-.7-.5-1.1-1.3-1.1-2.2V6A3.8 3.8 0 0 0 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 12.2a1.7 1.7 0 0 0 3.2 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
           const themeButton = document.createElement('button')
           themeButton.type = 'button'
           themeButton.title = '切换浅色 / 深色主题'
           const syncThemeButton = () => {
             const scheme = ctx.theme.getTheme().active.colorScheme
-            themeButton.textContent = scheme === 'dark' ? '☾ 深色' : '☀ 浅色'
+            themeButton.innerHTML = scheme === 'dark' ? THEME_MOON_SVG : THEME_SUN_SVG
+            themeButton.title = scheme === 'dark' ? '当前深色 · 点击切换浅色' : '当前浅色 · 点击切换深色'
             /* 自挂主题标记：深色专属描边校准等 CSS 作用域用。 */
             document.documentElement.dataset.ctbScheme = scheme
             syncMenuChecks()
@@ -129,10 +134,23 @@
           menu.hidden = true
           const menuButton = document.createElement('button')
           menuButton.type = 'button'
-          menuButton.textContent = '☰ 菜单'
-          menuButton.title = '标题栏菜单'
+          menuButton.innerHTML = MENU_SVG
+          menuButton.title = '菜单'
           menuButton.setAttribute('aria-haspopup', 'menu')
           menuButton.setAttribute('aria-expanded', 'false')
+
+          /* ---- 顶层按钮：通知中心（菜单右侧）---- */
+          const bellButton = document.createElement('button')
+          bellButton.type = 'button'
+          bellButton.className = 'dsh-ctb-bell'
+          bellButton.innerHTML = BELL_SVG
+          bellButton.title = '通知中心'
+          bellButton.setAttribute('aria-haspopup', 'dialog')
+          bellButton.setAttribute('aria-expanded', 'false')
+          const bellBadge = document.createElement('span')
+          bellBadge.className = 'badge'
+          bellBadge.hidden = true
+          bellButton.appendChild(bellBadge)
 
           const closeMenu = () => {
             menu.hidden = true
@@ -377,7 +395,7 @@
                   console.error('titlebar-tools: 打开 Web 版失败', error)
                 }
               } },
-              { text: '监控面板（运行/待看会话）', run: () => { toggleMonitor() } },
+              { text: '通知中心（监控 / 问答）', run: () => { toggleMonitor() } },
             ] },
             { label: '外观', items: [
               { text: '浅色', theme: 'light' },
@@ -1248,6 +1266,12 @@
               return undefined
             }
             const notify = (title, body, sessionId) => {
+              /* 记入通知中心历史，弹窗超时消失后仍可回看并直达会话。 */
+              const now = new Date()
+              const hh = String(now.getHours()).padStart(2, '0')
+              const mm = String(now.getMinutes()).padStart(2, '0')
+              notifyLog.unshift({ title, body, sessionId, time: hh + ':' + mm })
+              if (notifyLog.length > 20) notifyLog.length = 20
               if (typeof Notification !== 'function') return
               try {
                 if (Notification.permission === 'default') void Notification.requestPermission()
@@ -1324,17 +1348,29 @@
             if (!tabMenu.hidden) renderTabMenu()
             if (!childMenu.hidden && childMenuParentId !== undefined) renderChildMenu(childMenuParentId)
           }
-          /* ⑦ 监控面板：运行中/待查看会话的悬浮任务台（并排监控的插件层形态）。 */
+          /* ⑦ 通知中心：升级自监控面板，聚合待交互（问答/审批）、运行中、待查看与最近通知。 */
+          const notifyLog = []
           const monitorPanel = document.createElement('div')
           monitorPanel.className = 'dsh-ctb-monitor'
           monitorPanel.hidden = true
           monitorPanel.setAttribute('role', 'dialog')
-          const toggleMonitor = () => {
-            monitorPanel.hidden = !monitorPanel.hidden
-            renderMonitor()
+          const closeMonitor = () => {
+            monitorPanel.hidden = true
+            bellButton.setAttribute('aria-expanded', 'false')
           }
+          const toggleMonitor = () => {
+            if (!monitorPanel.hidden) { closeMonitor(); return }
+            closeMenu()
+            monitorPanel.hidden = false
+            bellButton.setAttribute('aria-expanded', 'true')
+            renderMonitor()
+            const rect = bellButton.getBoundingClientRect()
+            const width = monitorPanel.getBoundingClientRect().width
+            monitorPanel.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px'
+            monitorPanel.style.top = Math.ceil(rect.bottom + 4) + 'px'
+          }
+          bellButton.addEventListener('click', toggleMonitor)
           const renderMonitor = () => {
-            if (monitorPanel.hidden) return
             const mList = ctx.sessions.list.getSnapshot()
             const mStatus = ctx.uiSession.sessionStatus.getSnapshot()
             const kidsOf = new Map()
@@ -1355,6 +1391,9 @@
             for (const id of mList.ids) monAll.add(id)
             const monitorIds = [...monAll]
             const rows = []
+            let pendingCount = 0
+            let runningCount = 0
+            let unreadCount = 0
             for (const id of monitorIds) {
               const summary = mList.byId[id]
               if (summary === undefined || summary.origin === 'subagent' || summary.blank) continue
@@ -1365,31 +1404,98 @@
               const unread = st?.completionUnread === true
               const kind = st?.pendingInteraction?.kind
               const pending = kind === 'approval' || kind === 'plan-review' || kind === 'question'
+              if (pending) pendingCount++
+              else if (running) runningCount++
+              else if (unread) unreadCount++
               if (!running && !unread && !pending) continue
-              rows.push({ id, title: summary.displayTitle ?? '会话', running, pending, current: id === mCurrent })
+              rows.push({ id, title: summary.displayTitle ?? '会话', running, pending, kind, current: id === mCurrent })
             }
+            /* 更新右上角通知铃铛角标 */
+            if (pendingCount > 0) {
+              bellButton.dataset.alert = 'pending'
+              bellBadge.textContent = pendingCount > 9 ? '9+' : String(pendingCount)
+              bellBadge.hidden = false
+              bellButton.title = '通知中心 · ' + String(pendingCount) + ' 个待交互'
+            } else if (unreadCount > 0) {
+              bellButton.dataset.alert = 'unread'
+              bellBadge.textContent = unreadCount > 9 ? '9+' : String(unreadCount)
+              bellBadge.hidden = false
+              bellButton.title = '通知中心 · ' + String(unreadCount) + ' 个待查看'
+            } else {
+              delete bellButton.dataset.alert
+              bellBadge.hidden = true
+              bellButton.title = runningCount > 0 ? '通知中心 · ' + String(runningCount) + ' 个运行中' : '通知中心'
+            }
+            if (monitorPanel.hidden) return
             monitorPanel.textContent = ''
             const head = document.createElement('div')
             head.className = 'mhead'
-            head.textContent = '监控 · ' + String(rows.length) + ' 个活动会话（点击切换）'
+            const headTitle = document.createElement('span')
+            headTitle.textContent = '通知中心'
+            const headStat = document.createElement('span')
+            const parts = []
+            if (pendingCount > 0) parts.push('待交互 ' + String(pendingCount))
+            if (runningCount > 0) parts.push('运行中 ' + String(runningCount))
+            if (unreadCount > 0) parts.push('待查看 ' + String(unreadCount))
+            headStat.textContent = parts.length > 0 ? parts.join(' · ') : '全部空闲'
+            head.append(headTitle, headStat)
             monitorPanel.appendChild(head)
             rows.sort((a, b) => (Number(b.pending) - Number(a.pending)) || (Number(b.running) - Number(a.running)))
+            if (rows.length === 0 && notifyLog.length === 0) {
+              const empty = document.createElement('div')
+              empty.className = 'mempty'
+              empty.textContent = '暂无活动会话或未读通知'
+              monitorPanel.appendChild(empty)
+              return
+            }
             for (const r of rows) {
               const row = document.createElement('button')
               row.type = 'button'
-              row.className = 'mrow' + (r.current ? ' current' : '')
+              row.className = 'mrow' + (r.current ? ' current' : '') + (r.pending ? ' is-pending' : '')
               const icon = document.createElement('span')
-              icon.className = r.running && !r.pending ? 'spin' : r.pending ? 'mpend' : 'dot'
+              icon.className = r.pending ? 'mpend' : r.running ? 'spin' : 'dot'
               icon.textContent = r.pending ? '❓' : ''
               const name = document.createElement('span')
               name.className = 'mname'
               name.textContent = r.title
               const tag = document.createElement('span')
               tag.className = 'mtag'
-              tag.textContent = r.pending ? '待交互' : r.running ? '运行中' : '待查看'
+              tag.textContent = r.pending
+                ? (r.kind === 'approval' ? '等待批准' : r.kind === 'plan-review' ? '等待审阅' : '等待回答')
+                : r.running ? '运行中' : '待查看'
               row.append(icon, name, tag)
-              row.addEventListener('click', () => { ctx.uiWorkspace.openSession(r.id) })
+              row.addEventListener('click', () => { closeMonitor(); ctx.uiWorkspace.openSession(r.id) })
               monitorPanel.appendChild(row)
+            }
+            if (notifyLog.length > 0) {
+              const sec = document.createElement('div')
+              sec.className = 'msec'
+              const secTitle = document.createElement('span')
+              secTitle.textContent = '最近通知'
+              const clearBtn = document.createElement('button')
+              clearBtn.type = 'button'
+              clearBtn.className = 'mclear'
+              clearBtn.textContent = '清空'
+              clearBtn.addEventListener('click', () => { notifyLog.length = 0; renderMonitor() })
+              sec.append(secTitle, clearBtn)
+              monitorPanel.appendChild(sec)
+              for (const item of notifyLog) {
+                const row = document.createElement('button')
+                row.type = 'button'
+                row.className = 'mrow'
+                const name = document.createElement('span')
+                name.className = 'mname'
+                name.textContent = item.title
+                name.title = item.body
+                const tag = document.createElement('span')
+                tag.className = 'mtag'
+                tag.textContent = item.time
+                row.append(name, tag)
+                if (item.sessionId !== undefined) {
+                  row.addEventListener('click', () => { closeMonitor(); ctx.uiWorkspace.openSession(item.sessionId) })
+                }
+                monitorPanel.appendChild(row)
+              }
             }
           }
           document.addEventListener('visibilitychange', scheduleRenderTabs)
@@ -1478,18 +1584,19 @@
           tabsStripObserver.observe(tabsStrip)
           document.body.appendChild(tabsStrip)
 
-          bar.append(sidebarLeftButton, sidebarRightButton, shareButton, themeButton, menuButton)
+          bar.append(sidebarLeftButton, sidebarRightButton, shareButton, themeButton, menuButton, bellButton)
 
           /* 点外部 / Esc 关闭菜单。 */
           const onPointerDown = (event) => {
             if (!wsMenu.hidden && !wsButton.contains(event.target) && !wsMenu.contains(event.target)) closeWsMenu()
             if (!menu.hidden && !bar.contains(event.target) && !menu.contains(event.target)) closeMenu()
+            if (!monitorPanel.hidden && !bar.contains(event.target) && !monitorPanel.contains(event.target)) closeMonitor()
             if (!sharePanel.hidden && !bar.contains(event.target) && !sharePanel.contains(event.target)) closeShare()
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu() }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu() }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
           document.addEventListener('keydown', onKeyDown, true)
