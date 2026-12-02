@@ -136,6 +136,105 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           }
           menuButton.addEventListener('click', toggleMenu)
 
+          /* ---- 顶层按钮：当前工作区（下拉切换本区会话）----
+             侧栏隐藏时的常驻定位锚：按钮常显当前工作区名，
+             点开下拉即可切换同工作区的会话。 */
+          const wsButton = document.createElement('button')
+          wsButton.type = 'button'
+          wsButton.className = 'dsh-ctb-wsbtn'
+          wsButton.title = '当前工作区 · 点击切换本区会话'
+          wsButton.setAttribute('aria-haspopup', 'menu')
+          const wsName = document.createElement('span')
+          wsName.className = 'dsh-ctb-wsname'
+          wsName.textContent = '工作区'
+          wsButton.appendChild(wsName)
+          const wsCaret = document.createElement('span')
+          wsCaret.className = 'dsh-ctb-wsbtn-caret'
+          wsCaret.textContent = '▾'
+          wsButton.appendChild(wsCaret)
+          const wsMenu = document.createElement('div')
+          wsMenu.className = 'dsh-ctb-wsmenu'
+          wsMenu.setAttribute('role', 'menu')
+          wsMenu.hidden = true
+          const wsCurrentRow = () => {
+            try {
+              const rows = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
+              const list = ctx.sessions.list.getSnapshot()
+              let cur
+              for (const id of list.ids) {
+                if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) { cur = id; break }
+              }
+              if (cur !== undefined && list.byId[cur]?.origin === 'subagent') cur = list.byId[cur].parentId ?? cur
+              if (cur !== undefined) {
+                for (const row of rows) {
+                  if (Array.isArray(row?.sessionIds) && row.sessionIds.includes(cur)) return { row, cur }
+                }
+              }
+              let best = null
+              for (const row of rows) {
+                if (best === null || (row.updatedAt ?? 0) > (best.updatedAt ?? 0)) best = row
+              }
+              return { row: best, cur }
+            } catch { return { row: null, cur: undefined } }
+          }
+          const updateWsButton = () => {
+            const { row } = wsCurrentRow()
+            wsName.textContent = typeof row?.title === 'string' && row.title.length > 0 ? row.title : '工作区'
+            wsButton.title = (wsName.textContent ?? '') + ' · 点击切换本区会话'
+            renderTabs() /* 区名宽窄变化 → 重排标签条 */
+          }
+          const closeWsMenu = () => { wsMenu.hidden = true }
+          const renderWsMenu = () => {
+            wsMenu.replaceChildren()
+            const { row, cur } = wsCurrentRow()
+            const label = document.createElement('div')
+            label.className = 'label'
+            label.textContent = '会话 · ' + (typeof row?.title === 'string' && row.title.length > 0 ? row.title : '当前工作区')
+            wsMenu.appendChild(label)
+            const list = ctx.sessions.list.getSnapshot()
+            const status = ctx.uiSession.sessionStatus.getSnapshot()
+            const ids = Array.isArray(row?.sessionIds) ? row.sessionIds : []
+            let shown = 0
+            for (const id of ids) {
+              const summary = list.byId[id]
+              if (summary === undefined || summary.origin === 'subagent') continue
+              const running = status.get(id)?.running === true || summary.running === true
+              const unread = status.get(id)?.completionUnread === true
+              const item = document.createElement('button')
+              item.type = 'button'
+              item.className = 'item'
+              if (id === cur) item.setAttribute('data-on', '')
+              const check = document.createElement('span')
+              check.className = 'check'
+              check.textContent = '✓'
+              const ic = document.createElement('span')
+              ic.className = 'wic ' + (running ? 'run' : unread ? 'dot' : 'none')
+              const txt = document.createElement('span')
+              txt.textContent = summary.displayTitle ?? id
+              item.appendChild(check)
+              item.appendChild(ic)
+              item.appendChild(txt)
+              item.addEventListener('click', () => { closeWsMenu(); ctx.uiWorkspace.openSession(id) })
+              wsMenu.appendChild(item)
+              shown++
+            }
+            if (shown === 0) {
+              const empty = document.createElement('div')
+              empty.className = 'label'
+              empty.textContent = '（本区暂无会话）'
+              wsMenu.appendChild(empty)
+            }
+            /* 锚定在按钮正下方 */
+            const rect = wsButton.getBoundingClientRect()
+            wsMenu.style.left = String(Math.max(8, Math.min(rect.left, window.innerWidth - 340))) + 'px'
+            wsMenu.style.top = String(rect.bottom + 6) + 'px'
+          }
+          const toggleWsMenu = () => {
+            wsMenu.hidden = !wsMenu.hidden
+            if (!wsMenu.hidden) { updateWsButton(); renderWsMenu() }
+          }
+          wsButton.addEventListener('click', toggleWsMenu)
+
           const checkItems = []
           const notifyCheckItems = []
           let notifyEnabled = true
@@ -243,32 +342,31 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               menu.appendChild(row)
             }
           }
-          /* ---- 顶层按钮：手机访问（WiFi / 蒲公英）----
-             点击 → 面板出二维码 + 电脑端打开按钮；host 半按需拉起 / 接管
-             绑定对应网络的 dsh --profile web 实例，全程无命令行。 */
-          const shareButtonLan = document.createElement('button')
-          shareButtonLan.type = 'button'
-          shareButtonLan.textContent = '📶'
-          shareButtonLan.title = '手机访问 · WiFi 局域网'
-          const shareButtonPgy = document.createElement('button')
-          shareButtonPgy.type = 'button'
-          shareButtonPgy.textContent = '🌼'
-          shareButtonPgy.title = '手机访问 · 蒲公英 VPN'
+          /* ---- 顶层按钮：手机访问 ----
+             一个按钮：面板顶部按配置列网络页签（WiFi / 蒲公英 / …），
+             点击切换对应二维码；host 半对本宿主自身签发带 token 的 URL
+             （手机直连同一宿主，无独立 web 子进程）。 */
+          const shareButton = document.createElement('button')
+          shareButton.type = 'button'
+          shareButton.textContent = '📶'
+          shareButton.title = '手机访问'
 
           const sharePanel = document.createElement('div')
           sharePanel.className = 'dsh-ctb-share'
           sharePanel.setAttribute('role', 'dialog')
           sharePanel.hidden = true
           sharePanel.innerHTML = [
+            '<div class="nets"></div>',
             '<div class="title"></div>',
             '<div class="status"></div>',
             '<div class="qr"><img alt="访问二维码" /></div>',
             '<div class="url"></div>',
             '<div class="row">',
             '  <button type="button" class="open">在电脑浏览器打开</button>',
-            '  <button type="button" class="stop">停止服务</button>',
+            '  <button type="button" class="stop">关闭</button>',
             '</div>',
           ].join('')
+          const shareNets = sharePanel.querySelector('.nets')
           const shareTitle = sharePanel.querySelector('.title')
           const shareStatus = sharePanel.querySelector('.status')
           const shareQr = sharePanel.querySelector('.qr img')
@@ -276,10 +374,10 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           const shareOpen = sharePanel.querySelector('.open')
           const shareStop = sharePanel.querySelector('.stop')
           const closeShare = () => { sharePanel.hidden = true }
-          const showShare = async (network) => {
-            sharePanel.hidden = false
+          const loadShare = async (network) => {
+            for (const tab of shareNets.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.network === network)
             shareTitle.textContent = '手机访问'
-            shareStatus.textContent = '正在启动 Web 服务…（首次需几秒）'
+            shareStatus.textContent = '正在生成访问地址…'
             shareQr.removeAttribute('src')
             shareUrl.textContent = ''
             shareOpen.disabled = true
@@ -289,22 +387,47 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               const data = await response.json()
               if (!response.ok || data.error !== undefined) throw new Error(data.error ?? 'HTTP ' + String(response.status))
               shareTitle.textContent = '手机访问 · ' + data.label + '（' + data.ip + '）'
-              shareStatus.textContent = '手机扫码打开；认证一次后 30 天内可直接访问 http://' + data.ip + ':' + String(data.port)
+              shareStatus.textContent = '手机扫码打开 · 与桌面同一宿主；认证一次后 30 天内可直接访问 http://' + data.ip + ':' + String(data.port)
               shareUrl.textContent = data.url
               shareQr.src = '/titlebar-tools/web-server?network=' + network + '&format=qr'
               shareOpen.disabled = false
               shareStop.disabled = false
               shareOpen.onclick = () => window.open(data.url, '_blank', 'noopener')
-              shareStop.onclick = () => {
-                void fetch('/titlebar-tools/web-server?network=' + network + '&action=stop', { cache: 'no-store' })
-                closeShare()
-              }
+              shareStop.onclick = () => { closeShare() }
             } catch (error) {
-              shareStatus.textContent = '启动失败：' + String(error?.message ?? error)
+              shareStatus.textContent = '生成失败：' + String(error?.message ?? error)
             }
           }
-          shareButtonLan.addEventListener('click', () => { closeMenu(); void showShare('lan') })
-          shareButtonPgy.addEventListener('click', () => { closeMenu(); void showShare('pgy') })
+          const showShare = async () => {
+            sharePanel.hidden = false
+            shareTitle.textContent = '手机访问'
+            shareStatus.textContent = '正在获取网络清单…'
+            shareQr.removeAttribute('src')
+            shareUrl.textContent = ''
+            shareOpen.disabled = true
+            shareStop.disabled = true
+            shareNets.replaceChildren()
+            try {
+              const response = await fetch('/titlebar-tools/web-server', { cache: 'no-store' })
+              const data = await response.json()
+              if (!response.ok || data.error !== undefined) throw new Error(data.error ?? 'HTTP ' + String(response.status))
+              const networks = Array.isArray(data.networks) ? data.networks : []
+              if (networks.length === 0) throw new Error('~/.dsh/titlebar-tools-web.json 未配置 networks')
+              shareNets.hidden = networks.length <= 1
+              for (const item of networks) {
+                const tab = document.createElement('button')
+                tab.type = 'button'
+                tab.dataset.network = item.network
+                tab.textContent = item.label ?? item.network
+                tab.addEventListener('click', () => { void loadShare(item.network) })
+                shareNets.appendChild(tab)
+              }
+              await loadShare(networks[0].network)
+            } catch (error) {
+              shareStatus.textContent = '获取网络清单失败：' + String(error?.message ?? error)
+            }
+          }
+          shareButton.addEventListener('click', () => { closeMenu(); void showShare() })
 
           /* ---- 会话 Tab 条：官方菜单右侧，切换运行中/跑完未看的会话 ----
              数据面：ctx.sessions.list（目录+标题+mainView 保留计数）、
@@ -320,6 +443,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           tabsListButton.title = '会话'
           tabsListButton.setAttribute('aria-haspopup', 'menu')
           tabsListButton.setAttribute('aria-expanded', 'false')
+          tabsStrip.appendChild(wsButton)
           tabsStrip.appendChild(tabsListButton)
 
           /* ⋯ 下拉：全部会话快速切换（运行中/未读排前，当前打勾）；
@@ -783,7 +907,11 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             const fitZones = (labelLen, runIds, unreadIds, bIds) => {
               if (tabsStrip.clientWidth === 0) return false /* 传感器失效：按溢出处理 */
               tabsStrip.toggleAttribute('data-compact', labelLen < 4)
-              while (tabsStrip.firstChild !== tabsListButton) tabsStrip.removeChild(tabsStrip.firstChild)
+              for (let node = tabsStrip.firstChild; node !== null;) {
+                const next = node.nextSibling
+                if (node !== wsButton && node !== tabsListButton) tabsStrip.removeChild(node)
+                node = next
+              }
               for (const id of insertKids([...runIds, ...unreadIds, ...bIds])) {
                 const agg = aggregate(id)
                 const summary = list.byId[id]
@@ -1044,6 +1172,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             }
           } catch { /* workspaces 服务不可用：跳过订阅 */ }
           const stopTabsList = ctx.sessions.list.subscribe(renderTabs)
+          const stopWsSync = ctx.sessions.list.subscribe(updateWsButton)
           const stopTabsStatus = ctx.uiSession.sessionStatus.subscribe(renderTabs)
           renderTabs()
 
@@ -1083,17 +1212,18 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           tabsStripObserver.observe(tabsStrip)
           document.body.appendChild(tabsStrip)
 
-          bar.append(sidebarLeftButton, sidebarRightButton, shareButtonLan, shareButtonPgy, themeButton, menuButton)
+          bar.append(sidebarLeftButton, sidebarRightButton, shareButton, themeButton, menuButton)
 
           /* 点外部 / Esc 关闭菜单。 */
           const onPointerDown = (event) => {
+            if (!wsMenu.hidden && !wsButton.contains(event.target) && !wsMenu.contains(event.target)) closeWsMenu()
             if (!menu.hidden && !bar.contains(event.target) && !menu.contains(event.target)) closeMenu()
             if (!sharePanel.hidden && !bar.contains(event.target) && !sharePanel.contains(event.target)) closeShare()
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeShare(); closeTabMenu(); closeChildMenu() }
+            if (event.key === 'Escape') { closeMenu(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu() }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
           document.addEventListener('keydown', onKeyDown, true)
@@ -1116,6 +1246,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           window.addEventListener('resize', syncTabsRight)
           syncTabsRight()
           document.body.appendChild(menu)
+          document.body.appendChild(wsMenu)
           document.body.appendChild(sharePanel)
           document.body.appendChild(monitorPanel)
 
@@ -1125,6 +1256,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           const stopThemeSync = ctx.on('theme/change', syncThemeButton)
           syncThemeButton()
           syncWidthButton()
+          updateWsButton()
           setHeight(TITLEBAR_HEIGHT)
 
           return () => {
@@ -1132,6 +1264,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             if (typeof stopWidthSync === 'function') stopWidthSync()
             layoutObserver.disconnect()
             if (typeof stopTabsList === 'function') stopTabsList()
+            if (typeof stopWsSync === 'function') stopWsSync()
             if (typeof stopTabsWorkspaces === 'function') stopTabsWorkspaces()
             document.removeEventListener('visibilitychange', renderTabs)
             window.removeEventListener('blur', renderTabs)
@@ -1146,6 +1279,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             tabsStrip.remove()
             tabMenu.remove()
             childMenu.remove()
+            wsMenu.remove()
             document.removeEventListener('pointerdown', onPointerDown, true)
             document.removeEventListener('keydown', onKeyDown, true)
             bar.remove()
@@ -1432,9 +1566,8 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           let tabUp = true
           let revealCursor = null
           let view = []          /* 过滤后的可见列表 */
-          let query = ''         /* 即时搜索词 */
-          let searchOn = false   /* 🔍 输入框模式（可 IME 中文） */
-          let box = null, hintEl = null, searchBtn = null, searchInput = null
+          let query = ''         /* 搜索词（查询输入框驱动，IME 原生支持） */
+          let box = null, hintEl = null, searchInput = null
           let entryCache = new Map()
           const CSS = [
             '.dsh-ctb-qs-backdrop{position:fixed;inset:0;z-index:2147483100;background:rgba(0,0,0,0.35);display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;}',
@@ -1456,7 +1589,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             '.dsh-ctb-qs-status{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
             '.dsh-ctb-qs-btn{flex:0 0 auto;background:none;border:none;color:inherit;font:14px/1 system-ui;cursor:pointer;padding:2px 6px;border-radius:4px;}',
             '.dsh-ctb-qs-btn:hover{background:rgba(127,127,127,0.3);}',
-            '.dsh-ctb-qs-input{display:none;margin:8px 12px 0;padding:6px 10px;border-radius:6px;border:1px solid rgba(127,127,127,0.4);background:rgba(127,127,127,0.12);color:inherit;font:13px/1.4 system-ui;outline:none;}',
+            '.dsh-ctb-qs-input{display:block;margin:8px 12px 0;padding:6px 10px;border-radius:6px;border:1px solid rgba(127,127,127,0.4);background:rgba(127,127,127,0.12);color:inherit;font:13px/1.4 system-ui;outline:none;}',
             '.dsh-ctb-qs-wshead{display:flex;align-items:center;gap:8px;padding:9px 12px 7px;border-bottom:1px solid rgba(255,255,255,0.08);}',
             '.dsh-ctb-qs-wstag{flex:0 0 auto;font:10px/1.4 system-ui;color:#9aa0a6;border:1px solid rgba(127,127,127,0.4);border-radius:3px;padding:1px 4px;}',
             '.dsh-ctb-qs-wstitle{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 13px/1.4 system-ui;}',
@@ -1477,8 +1610,8 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             window.__dshCtbQuickOpen = false
             if (commit === true && view[hi] !== undefined && view[hi] !== openCur) ctx.uiWorkspace.openSession(view[hi])
             query = ''
-            searchOn = false
             entryCache = new Map()
+            try { document.querySelector('[data-lexical-editor]')?.focus() } catch { /* 忽略 */ }
           }
           const renderHi = () => {
             if (panel === null) return
@@ -1608,19 +1741,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               ? '输入即过滤（拼音/首字母/文字） · Tab/↑↓ 移动 · 松开 Ctrl 切走（没动过 = 留驻） · Esc 取消'
               : '搜索 "' + query + '" · ' + String(view.length) + '/' + String(items.length) + ' 项 · Backspace 删词'
           }
-          const toggleSearch = () => {
-            if (searchInput === null) return
-            searchOn = !searchOn
-            if (searchOn === true) {
-              searchInput.style.display = 'block'
-              searchInput.value = query
-              searchInput.focus()
-              searchInput.select()
-            } else {
-              searchInput.style.display = 'none'
-              searchInput.blur()
-            }
-          }
           const open = () => {
             const cycle = window.__dshCtbCycle
             const info = window.__dshCtbCycleInfo
@@ -1657,27 +1777,20 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             wsHead.appendChild(wsTag)
             wsHead.appendChild(wsTxt)
             panel.appendChild(wsHead)
-            /* 顶栏：状态/搜索词 + 🔍（点开真输入框，可 IME 中文） */
-            const hintBar = document.createElement('div')
-            hintBar.className = 'dsh-ctb-qs-hint dsh-ctb-qs-hintbar'
-            hintEl = document.createElement('span')
-            hintEl.className = 'dsh-ctb-qs-status'
-            hintBar.appendChild(hintEl)
-            searchBtn = document.createElement('button')
-            searchBtn.type = 'button'
-            searchBtn.className = 'dsh-ctb-qs-btn'
-            searchBtn.textContent = '🔍'
-            searchBtn.title = '输入框搜索（可打中文）'
-            searchBtn.addEventListener('mousedown', (ev) => ev.preventDefault())
-            searchBtn.addEventListener('click', () => toggleSearch())
-            hintBar.appendChild(searchBtn)
-            panel.appendChild(hintBar)
+            /* 查询输入框：常驻 + 自动聚焦（IME 组合进这里，不再漏进聊天框） */
             searchInput = document.createElement('input')
             searchInput.type = 'text'
             searchInput.className = 'dsh-ctb-qs-input'
             searchInput.placeholder = '输入过滤：拼音 / 首字母 / 文字…'
             searchInput.addEventListener('input', () => { query = searchInput.value; applyQuery() })
             panel.appendChild(searchInput)
+            /* 状态行：过滤计数 + 操作提示 */
+            const hintBar = document.createElement('div')
+            hintBar.className = 'dsh-ctb-qs-hint dsh-ctb-qs-hintbar'
+            hintEl = document.createElement('span')
+            hintEl.className = 'dsh-ctb-qs-status'
+            hintBar.appendChild(hintEl)
+            panel.appendChild(hintBar)
             box = document.createElement('div')
             box.className = 'dsh-ctb-qs-list'
             panel.appendChild(box)
@@ -1689,7 +1802,9 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             revealCursor = () => { if (backdrop !== null) backdrop.classList.remove('dsh-ctb-qs-hidecursor') }
             window.addEventListener('mousemove', revealCursor, true)
             window.__dshCtbQuickOpen = true
+            searchInput.value = ''
             applyQuery()
+            searchInput.focus()
           }
           const onKey = (e) => {
             if (e.isComposing) return
@@ -1702,19 +1817,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
                 e.preventDefault(); e.stopPropagation()
                 if (e.repeat === true && tabUp === false) return /* 开列表那一下的长按重复：不走位 */
                 move(e.shiftKey ? -1 : 1); return
-              }
-              /* 即时搜索：直接打字（ASCII；中文走 🔍 输入框） */
-              if (searchOn !== true && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
-                e.preventDefault(); e.stopPropagation()
-                query += e.key
-                applyQuery()
-                return
-              }
-              if (searchOn !== true && e.key === 'Backspace') {
-                e.preventDefault(); e.stopPropagation()
-                query = query.slice(0, -1)
-                applyQuery()
-                return
               }
               return
             }

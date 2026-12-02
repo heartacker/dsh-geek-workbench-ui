@@ -5,24 +5,29 @@
  *   「浏览器打开 Web 版」（桌面实例的回环地址）：connection.requestRejection
  *   认证守卫后，返回 connection.authenticatedUrl(webApp.getAdvertisedUrl())。
  *
- * 路由 2  GET /titlebar-tools/web-server?network=lan|pgy[&format=qr][&action=stop]
- *   「手机访问」面板的数据源：
- *   - 首次请求时以 detached 子进程拉起 dsh --profile web，绑定对应网络
- *     （复用本进程的 exe + ELECTRON_RUN_AS_NODE，与 dsh.cmd 同构）；
- *   - 子进程 stdout 重定向到日志文件（父进程退出不致 EPIPE），
- *     轮询解析 "dsh web: http://…?token=…" 行得到登录 URL；
- *   - 状态持久化在 ~/.dsh/titlebar-tools-web.json（pid + url），
- *     插件重载后按 pid 存活 + 端口可连判定接管，不重复拉起；
- *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）。
+ * 路由 2  GET /titlebar-tools/web-server[?network=lan|pgy][&format=qr][&action=stop]
+ *   「手机访问」面板的数据源：手机直连桌面宿主自身——同一宿主、同一批实时
+ *   会话，不再拉起独立的 dsh --profile web 子进程（避免会话单写者锁冲突）。
+ *   不带 network 参数时返回网络清单目录（面板顶部的切换页签）。
+ *   配套（全部普通用户权限，无需管理员）：
+ *   - 网络清单 ~/.dsh/titlebar-tools-web.json 的 networks 键，每项
+ *     { label, ip, port } 指向手机可拨的本机地址；
+ *   - 本插件内建用户态 TCP 转发：普通进程监听该地址，转到宿主 webserver
+ *     的回环监听（ctx.webServer.port），替代需要管理员的 netsh portproxy；
+ *   - connection 行 trustedHosts 放行该地址的 Host 头（profile patch）。
+ *   - URL = connection.authenticatedUrl(`http://<ip>:<port>`)，带进程 token；
+ *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）；
+ *   - action=stop 为兼容旧客户端保留：同宿主模式下无独立服务可停，直接返回。
  */
-import { spawn } from 'node:child_process'
-import { existsSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-import { connect as tcpConnect } from 'node:net'
+import { readFileSync } from 'node:fs'
+import { createServer, connect as tcpConnect } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import qrcode from './qrcode-vendor.cjs'
 
 export const inject = ['webServer', 'connection', 'webApp']
+
+const STATE_FILE = join(homedir(), '.dsh', 'titlebar-tools-web.json')
 
 /** 手机可访问的网络清单：从 ~/.dsh/titlebar-tools-web.json 的 networks 键读取
  *  （每项 { label, ip, port }）。未配置时自动探测：lan = 第一个非内部、
@@ -38,80 +43,64 @@ function detectLanIp() {
   return undefined
 }
 function loadNetworks() {
-  const configured = readState().networks
-  if (configured !== null && typeof configured === 'object') return configured
+  try {
+    const configured = JSON.parse(readFileSync(STATE_FILE, 'utf8')).networks
+    if (configured !== null && typeof configured === 'object') return configured
+  } catch { /* 无配置文件或损坏 → 自动探测 */ }
   const lanIp = detectLanIp()
   return lanIp === undefined ? {} : { lan: { label: 'WiFi', ip: lanIp, port: 3080 } }
 }
 
-const DSH_DIR = join(homedir(), '.dsh')
-const STATE_FILE = join(DSH_DIR, 'titlebar-tools-web.json')
-const START_TIMEOUT_MS = 60000
+/** 用户态端口转发表：key `${ip}:${port}` → net.Server。
+ *  失败（如本机已无该 IP 的 EADDRNOTAVAIL）即从表中移除，下次访问重试。 */
+const forwarders = new Map()
 
-function readState() {
-  try { return JSON.parse(readFileSync(STATE_FILE, 'utf8')) } catch { return {} }
+/** 监听手机可拨的本机地址，把 TCP 连接原样转到宿主的回环监听。
+ *  普通用户权限即可（netsh portproxy 才需要管理员）。 */
+function ensureForwarder(ip, port, targetPort) {
+  const key = ip + ':' + String(port)
+  const existing = forwarders.get(key)
+  if (existing !== undefined) return existing
+  const server = createServer(socket => {
+    const upstream = tcpConnect({ host: '127.0.0.1', port: targetPort })
+    socket.pipe(upstream)
+    upstream.pipe(socket)
+    socket.on('error', () => upstream.destroy())
+    upstream.on('error', () => socket.destroy())
+  })
+  server.once('error', () => { forwarders.delete(key) })
+  server.listen(port, ip)
+  forwarders.set(key, server)
+  return server
 }
-function writeState(state) {
-  try { writeFileSync(STATE_FILE, JSON.stringify(state, null, 2)) } catch { /* 状态丢失只影响接管，不影响运行 */ }
-}
-function pidAlive(pid) {
-  try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' }
-}
-function killTree(pid) {
-  if (process.platform === 'win32') { try { spawn('taskkill', ['/PID', String(pid), '/T', '/F']); return } catch { /* 回退 */ } }
-  try { process.kill(pid) } catch { /* 已退出 */ }
-}
-function portOpen(ip, port) {
+
+/** 等待 server 进入 listening（或失败/超时），用于面板打开时的自检。 */
+function whenListening(server) {
   return new Promise(resolve => {
-    const socket = tcpConnect({ host: ip, port, timeout: 1500 })
-    socket.once('connect', () => { socket.destroy(); resolve(true) })
-    socket.once('error', () => resolve(false))
-    socket.once('timeout', () => { socket.destroy(); resolve(false) })
+    if (server.listening) { resolve(true); return }
+    const cleanup = () => { clearTimeout(timer); server.off('listening', ok); server.off('error', fail) }
+    const ok = () => { cleanup(); resolve(true) }
+    const fail = () => { cleanup(); resolve(false) }
+    const timer = setTimeout(() => { cleanup(); resolve(false) }, 2000)
+    server.once('listening', ok)
+    server.once('error', fail)
   })
 }
 
-/** 拉起或接管一个网络的 web 实例，resolve { pid, url } 或 { error }。 */
-async function startOrAdopt(network) {
-  const net = loadNetworks()[network]
-  const state = readState()
-  const entry = state[network]
-  if (entry !== undefined && entry !== null && pidAlive(entry.pid) && await portOpen(net.ip, net.port)) return entry
-  if (entry !== undefined && entry !== null && pidAlive(entry.pid)) killTree(entry.pid)
-  if (await portOpen(net.ip, net.port)) return { error: '端口 ' + net.ip + ':' + String(net.port) + ' 已被其他进程占用' }
-  const cli = join(process.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
-  if (!existsSync(cli)) return { error: '找不到 dsh cli：' + cli }
-  const logPath = join(DSH_DIR, 'titlebar-tools-web-' + network + '.log')
-  const logFd = openSync(logPath, 'w')
-  const child = spawn(process.execPath,
-    ['--expose-internals', cli, '--profile', 'web', '--host', net.ip, '--port', String(net.port), '--no-open'],
-    { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, detached: true, stdio: ['ignore', logFd, logFd] })
-  child.unref()
-  const deadline = Date.now() + START_TIMEOUT_MS
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 250))
-    if (!pidAlive(child.pid)) break
-    let text = ''
-    try { text = readFileSync(logPath, 'utf8') } catch { /* 尚未写入 */ }
-    const found = text.match(/dsh web: (https?:\/\/\S+)/)
-    if (found !== null) {
-      const fresh = { pid: child.pid, url: found[1] }
-      const next = readState(); next[network] = fresh; writeState(next)
-      return fresh
+export function apply(ctx) {
+  const targetPort = ctx.webServer.port
+
+  /* 为每个配置的网络建立转发（宿主启动即监听，手机可随时直连）。 */
+  for (const net of Object.values(loadNetworks())) {
+    if (net !== null && typeof net === 'object' && net.ip !== undefined && net.port !== undefined) {
+      ensureForwarder(net.ip, net.port, targetPort)
     }
   }
-  return { error: 'Web 服务启动超时，详见 ' + logPath }
-}
+  ctx.effect(() => () => {
+    for (const server of forwarders.values()) server.close()
+    forwarders.clear()
+  })
 
-/** 同一网络的并发请求共享同一次拉起。 */
-const pending = new Map()
-function getServer(network) {
-  if (pending.has(network)) return pending.get(network)
-  const promise = startOrAdopt(network).finally(() => pending.delete(network))
-  pending.set(network, promise)
-  return promise
-}
-
-export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/web-url',
@@ -140,22 +129,22 @@ export function apply(ctx) {
       }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
       const network = query.get('network') ?? ''
-      const net = loadNetworks()[network]
-      if (net === undefined) { sendJson(400, { error: '未知网络 ' + network }); return }
-      if (query.get('action') === 'stop') {
-        const state = readState()
-        const entry = state[network]
-        if (entry !== undefined && entry !== null && pidAlive(entry.pid)) killTree(entry.pid)
-        state[network] = null
-        writeState(state)
-        sendJson(200, { stopped: true })
+      if (network === '') {
+        sendJson(200, { networks: Object.entries(loadNetworks()).map(([key, net]) => ({ network: key, label: net.label, ip: net.ip, port: net.port })) })
         return
       }
-      const entry = await getServer(network)
-      if (entry.error !== undefined) { sendJson(503, entry); return }
+      const net = loadNetworks()[network]
+      if (net === undefined) { sendJson(400, { error: '未知网络 ' + network }); return }
+      if (query.get('action') === 'stop') { sendJson(200, { stopped: true }); return }
+      const server = ensureForwarder(net.ip, net.port, targetPort)
+      if (!await whenListening(server)) {
+        sendJson(503, { error: net.ip + ':' + String(net.port) + ' 监听失败：本机可能已无此 IP（网络变化？），请更新 ~/.dsh/titlebar-tools-web.json 的 networks' })
+        return
+      }
+      const url = ctx.connection.authenticatedUrl('http://' + net.ip + ':' + String(net.port))
       if (query.get('format') === 'qr') {
         const qr = qrcode(0, 'M')
-        qr.addData(entry.url)
+        qr.addData(url)
         qr.make()
         res.statusCode = 200
         res.setHeader('content-type', 'image/svg+xml; charset=utf-8')
@@ -163,7 +152,7 @@ export function apply(ctx) {
         res.end(qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true }))
         return
       }
-      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, pid: entry.pid, url: entry.url })
+      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, url })
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
 }

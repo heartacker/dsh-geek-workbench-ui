@@ -85,12 +85,16 @@ sequenceDiagram
 6. **侧栏状态圈行尾化**（官方 UI 微调）：左侧栏会话行的运行/完成状态圈
    从行首（与父级树图标抢对齐线）挪到行尾，树干对齐；时间戳/图钉让位。
    依赖官方构建哈希类名 `wnFoaW_*`，大版本更新后需复核。
-5. **手机访问**：📶（局域网）/ 🌼（蒲公英）弹出二维码面板
-   （URL + 二维码 + 浏览器打开 + 停止服务）。宿主半负责拉起或接管
-   `dsh --profile web` 实例（detached，随宿主存活；进程死亡自动重建），
-   URL 经 `ctx.connection.authenticatedUrl()` 带进程 token。
-   手机端可以列会话、打开未被占用的会话；**正在被桌面端打开的会话受
-   单写者文件锁保护**（`session/writer-held`），这是 DSH 的设计而非本插件限制。
+5. **手机访问**：一个 📶 按钮，弹出二维码面板（网络页签 + URL + 二维码 +
+   浏览器打开 + 关闭）。面板顶部按 `networks` 配置列出网络页签
+   （WiFi / 蒲公英 / …，只有一个时自动隐藏），点击切换对应网络的二维码。
+   手机**直连桌面宿主自身**——同一宿主、同一批实时会话，不再拉起独立的
+   `dsh --profile web` 子进程（子进程方案会与桌面宿主抢会话单写者锁）。
+   插件**内建用户态 TCP 转发**：普通进程监听配置的本机网络地址，转到
+   宿主 webserver 的回环监听，全程无需管理员（netsh portproxy 才需要）。
+   URL 经 `ctx.connection.authenticatedUrl()` 对 `http://<网络IP>:<端口>`
+   签发进程 token。配套：profile `connection` 行 `trustedHosts` 放行该
+   Host 头、`webserver` 行固定端口（见「手机访问网络配置」节）。
 
 7. **输入历史（↑↓ 翻页）**：输入框内 ↑↓ 默认移动光标（视觉行，折行正确）；
      到第一行再 ↑ = 上一条已发消息（光标落行首），到最后一行再 ↓ =
@@ -108,8 +112,10 @@ sequenceDiagram
      ↑↓ 移动（无需按住 Ctrl）；松开 Ctrl：动过 → 切走，没动过 →
      列表留驻继续浏览；直接打字即模糊过滤（拼音全拼/首字母/原文，
      「zj / 总结 / 总下 / zongjie」皆命中，数据块 client.pinyin.js），
-     🔍 唤出输入框可 IME 中文；面板顶部常显当前工作区名（侧栏隐藏时定位）；
+     查询框常驻并自动聚焦（IME 中文原生支持）；面板顶部常显当前工作区名；
      Enter 立即确认，Esc 取消；子代理按父位计；
+10. **工作区按钮（标签条最前）**：常显当前工作区名，点击下拉列出本区
+     会话（✓ 当前 / 🔵 运行中 / 🟢 未读），点行即切——侧栏隐藏时的定位锚；
 
 ## Ctrl+Tab 快速切换器交互图
 
@@ -186,9 +192,24 @@ install_bundle  <clone 的路径>
 
 ## 手机访问网络配置
 
+手机直连桌面宿主自身，需要两处配套（各一次，均无管理员要求）：
+
+1. **固定宿主端口**：profile `cordis.patch.yml` 覆盖 `webserver` 行
+   （`host: 127.0.0.1`、`port: 3080`，桌面版默认是随机端口）；
+2. **放行 Host 头**：同一文件覆盖 `connection` 行 `trustedHosts`，
+   列入手机拨打的每个 `ip:port`（浏览器信任墙只认回环、监听 IP 或该清单）。
+
+端口转发由插件内建（用户态 TCP 监听，随宿主启停），不需要 netsh。
+若 Windows 防火墙拦截了手机入站（表现为手机打不开、电脑端正常），
+才需要一次管理员放行：
+
+```powershell
+netsh advfirewall firewall add rule name="DSH Desktop Phone" dir=in action=allow protocol=TCP localport=3080
+```
+
 网络清单从 `~/.dsh/titlebar-tools-web.json` 的 `networks` 键读取，
-每项 `{ "label": "显示名", "ip": "0.0.0.0", "port": 3080 }`：
-`lan`（📶）与 `pgy`（🌼）两个按钮固定对应这两个键。未配置时自动探测
+每项 `{ "label": "显示名", "ip": "192.168.1.100", "port": 3080 }`：
+每个键都是面板里的一个切换页签（键名任意，不限于 lan/pgy）。未配置时自动探测
 局域网 IPv4（排除 VPN / 链路本地段）作为 `lan`；VPN 网络无法可靠探测，
 需要时手工写入。示例：
 
@@ -201,7 +222,8 @@ install_bundle  <clone 的路径>
 }
 ```
 
-实例状态（pid + url）持久化在同一文件；同一网络并发请求共享一次拉起。
+面板打开时宿主半会自检转发监听：本机 IP 已变化时给出更新
+`titlebar-tools-web.json` 的提示而不是超时等待。
 
 ## 代码结构
 
@@ -221,7 +243,8 @@ client.chatwidth.js  聊天宽度模块：模式表 + API + 官方槽位组件�
   窄窗口（<700px）控件条与 Tab 条自动隐藏。
 - 宿主半改动（index.js）不热更：改完 touch profile 的 `cordis.patch.yml`
   触发 Loader 重载；client.js 热更约 0.5-1s。
-- 手机打开被桌面占用的会话会提示「当前会话已被占用」（单写者锁）。
+- 手机访问依赖 `trustedHosts` 配置与内建转发监听：WiFi IP 变化后需同步更新
+  `titlebar-tools-web.json`（或改用 mDNS 主机名等稳定地址）；面板打开时会自检并提示。
 
 ## 版本
 
