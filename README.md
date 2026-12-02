@@ -17,9 +17,9 @@ DeepSeek Harness **桌面版（Windows）**的极客 UI 工作台：标题栏、
 | ![微信收款码 · 给 AI 买 token](docs/sponsor-wechat.png) | ![支付宝收款码 · 请作者喝咖啡](docs/sponsor-alipay.png) |
 | 微信扫一扫 | 支付宝扫一扫 |
 
-| 🖥️ 极客 UI 工作台总览 | ⌨️ 创新 `Ctrl+Tab` 快速切换器 |
-| :---: | :---: |
-| ![DSH 极客 UI 工作台](docs/screenshot.png) | ![创新 Ctrl+Tab 快速切换器](docs/screenshot-quickswitch.png) |
+| 🖥️ 极客 UI 工作台总览 | ⌨️ 创新 `Ctrl+Tab` 快速切换器 | 🚀 `Ctrl+Shift+P` 命令面板 |
+| :---: | :---: | :---: |
+| ![DSH 极客 UI 工作台](docs/screenshot.png) | ![创新 Ctrl+Tab 快速切换器](docs/screenshot-quickswitch.png) | ![Ctrl+Shift+P 命令面板](docs/screenshot-palette.png) |
 
 ## ✨ 杀手锏速览
 
