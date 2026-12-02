@@ -28,6 +28,7 @@
     "./client": "./client.js",
     "./client.styles": "./client.styles.js",
     "./client.chatwidth": "./client.chatwidth.js",
+    "./client.quickswitch": "./client.quickswitch.js",
     "./client.pinyin": "./client.pinyin.js",
     "./qrcode-vendor": "./qrcode-vendor.cjs",
     "./locale/*.json": "./locale/*.json",
@@ -38,6 +39,7 @@
     "client.js",
     "client.styles.js",
     "client.chatwidth.js",
+    "client.quickswitch.js",
     "client.pinyin.js",
     "qrcode-vendor.cjs",
     "cordis.patch.yml",
@@ -49,7 +51,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.chatwidth.js",
+    "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.chatwidth.js && node --check client.quickswitch.js",
     "test": "npm run check"
   },
   "dsh": {

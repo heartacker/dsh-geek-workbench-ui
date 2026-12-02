@@ -33,16 +33,18 @@
         }
       }
     } catch { /* 守卫失败不影响主体 */ }
-    /* 模块装配：样式与聊天宽度拆为官方 chunk（client.styles.js / client.chatwidth.js），
+    /* 模块装配：样式、聊天宽度与快速切换器拆为官方 chunk（client.styles.js / client.chatwidth.js / client.quickswitch.js），
        经 require.async 装载（文件名受 CLIENT_CHUNK 约束：扁平、包根、client.*.js）。 */
     return {
       inject: ['theme', 'layout', 'uiWorkspace', 'sessions', 'uiSession', 'sidebarRight', 'slots', 'locale'],
       async apply(ctx) {
         const { CSS } = await require.async('./client.styles.js')
         const chatWidth = await require.async('./client.chatwidth.js')
-let PY = null
-try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
+        const quickSwitch = await require.async('./client.quickswitch.js')
+        let PY = null
+        try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx)
+        quickSwitch.init(ctx, PY)
         ctx.effect(() => {
           const root = document.documentElement
           if (!root.hasAttribute('data-windows-titlebar')) return undefined
@@ -659,20 +661,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               }
             } catch { /* 服务不可用：仅用 list.ids */ }
             return { ids, titleOf }
-          }
-          /* 跨 workspace 置顶会话（与官方侧栏同模型：当前区 ∪ 全局置顶）。
-             list.byId 装着全部 workspace 的摘要，置顶的是哪区的都能渲染。 */
-          const pinnedElsewhereIds = (seen, archived) => {
-            const out = []
-            try {
-              const workspaces = ctx.get('workspaces')
-              const snapshot = workspaces?.list?.getSnapshot?.()
-              for (const id of snapshot?.pinnedSessionIds ?? []) {
-                if (seen.has(id) || archived.has(id)) continue
-                out.push(id)
-              }
-            } catch { /* 服务不可用：无跨区置顶 */ }
-            return out
           }
           const renderTabMenu = () => {
             const list = ctx.sessions.list.getSnapshot()
@@ -1411,8 +1399,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             setTimeout(syncWinTitle, 1200), /* 水合竞态兜底：列表晚到也能刷对 */
             setTimeout(syncWinTitle, 3000),
           ]
-          try { clearInterval(window.__dshCtbProbeTimer) } catch { /* 探针已撤 */ }
-          try { clearInterval(window.__oldProbeTimer) } catch { /* 探针已撤 */ }
           return () => {
             if (typeof stopThemeSync === 'function') stopThemeSync()
             if (typeof stopTabSkinSync === 'function') stopTabSkinSync()
@@ -1467,7 +1453,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             composer: null, editor: null, sid: undefined,
             pointer: -1, draft: null, stack: [],
             pendingSent: undefined, lastSet: 0, nav: undefined,
-            dbg: { nav: 0, blocked: 0, fired: 0, setErr: 0, enter: 0, commit: 0, lastY: 0, navErr: '', setOK: 0, setCall: 0 },
           }
           const histKey = (sid) => 'dsh-ctb-input-hist:' + sid
           const loadStack = (sid) => {
@@ -1540,8 +1525,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           }
           const setText = (text, caretTo) => {
             const ed = state.editor
-            state.dbg.setCall++
-            if (ed === null) { state.dbg.navErr = 'editor-null'; return }
+            if (ed === null) return
             try {
               const json = ed.getEditorState().toJSON()
               const root = json?.root
@@ -1552,11 +1536,9 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
                 }))
                 root.children = paras.length > 0 ? paras : [{ type: 'paragraph', children: [] }]
                 ed.setEditorState(ed.parseEditorState(JSON.stringify(json)))
-                state.dbg.setCall++
-                state.dbg.setOK++
                 state.lastSet = Date.now()
               }
-            } catch (e) { state.dbg.setErr++ }
+            } catch { /* 忽略 */ }
             queueMicrotask(() => {
               try {
                 state.composer?.focus()
@@ -1579,55 +1561,47 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             })
           }
           const navigate = (dir) => {
-            state.dbg.fired++
             try {
-            if (dir < 0) {
-              if (state.pointer === -1) {
-                if (state.stack.length === 0) return
-                state.draft = readComposerText()
-                state.pointer = 0
-                setText(state.stack[0], 'start')
+              if (dir < 0) {
+                if (state.pointer === -1) {
+                  if (state.stack.length === 0) return
+                  state.draft = readComposerText()
+                  state.pointer = 0
+                  setText(state.stack[0], 'start')
+                  return
+                }
+                const k = state.pointer + 1
+                if (k >= state.stack.length) return
+                state.pointer = k
+                setText(state.stack[k], 'start')
                 return
               }
-              const k = state.pointer + 1
-              if (k >= state.stack.length) return
+              if (state.pointer === -1) return
+              const k = state.pointer - 1
+              if (k < 0) {
+                state.pointer = -1
+                setText(state.draft ?? '', 'end')
+                state.draft = null
+                return
+              }
               state.pointer = k
-              setText(state.stack[k], 'start')
-              return
-            }
-            if (state.pointer === -1) return
-            const k = state.pointer - 1
-            if (k < 0) {
-              state.pointer = -1
-              setText(state.draft ?? '', 'end')
-              state.draft = null
-              return
-            }
-            state.pointer = k
-            setText(state.stack[k], 'end')
-            } catch (e) { state.dbg.navErr = String(e).slice(0, 40) }
+              setText(state.stack[k], 'end')
+            } catch { /* 忽略 */ }
           }
           const onKeyDown = (e) => {
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
             if (e.isComposing || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
             const y = caretY()
             if (y === null) return
-            state.dbg.nav++
-            state.dbg.lastY = Math.round(y)
-            state.dbg.lastY0 = Math.round(y)
             /* 事后验证：不拦截，官方先走；走完看光标是否真的动了 */
             const token = {}
             state.nav = { dir: e.key === 'ArrowUp' ? -1 : 1, y, token }
             setTimeout(() => {
-              state.dbg.tRun = (state.dbg.tRun ?? 0) + 1
               const nav = state.nav
-              if (nav === undefined || nav.token !== token) { state.dbg.tSkip = (state.dbg.tSkip ?? 0) + 1; return }
+              if (nav === undefined || nav.token !== token) return
               state.nav = undefined
               const y1 = caretY()
-              state.dbg.lastY1 = y1 === null ? -999 : Math.round(y1)
-              state.dbg.lastDy = y1 === null ? -999 : Math.round(y1 - nav.y)
               if (y1 !== null && Math.abs(y1 - nav.y) > 1) return /* 官方移动了：不翻页 */
-              state.dbg.blocked++
               navigate(nav.dir) /* 光标被边界挡住：翻页 */
             }, 0)
           }
@@ -1635,7 +1609,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
             if (e.isComposing) return
             const txt = readComposerText().trim()
-            state.dbg.enter++
             if (txt.length > 0) state.pendingSent = { text: txt, at: Date.now() }
           }
           /* 用户动手改了召回内容 → 立刻脱钩：修改版成为新草稿，
@@ -1681,7 +1654,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
                       state.stack = state.stack.slice(0, 50)
                       saveStack()
                     }
-                    state.dbg.commit++
                   }
                   state.pendingSent = undefined
                   state.pointer = -1
@@ -1715,301 +1687,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             }
           }
         }, 'input-history: recall with arrow keys')
-
-        /* ============ Ctrl+Tab 快速切换器（浏览器式） ============
-           按住 Ctrl 敲 Tab：弹出会话列表（三区序 + 状态图标 + 工作区
-           后缀），高亮停在当前会话；再敲 Tab（Shift 反向）或 ↑↓ 移动；
-           Enter 立即确认；Esc 取消；松开 Ctrl：动过 → 切走，
-           没动过 = 列表留驻继续浏览（绝不误切）。 */
-        ctx.effect(() => {
-          if (window.__dshCtbQuick === true) return /* 幽灵实例去重 */
-          window.__dshCtbQuick = true
-          let backdrop = null, panel = null, styleEl = null
-          let items = []
-          let hi = -1
-          let openCur = undefined
-          let tabUp = true
-          let revealCursor = null
-          let view = []          /* 过滤后的可见列表 */
-          let query = ''         /* 搜索词（查询输入框驱动，IME 原生支持） */
-          let box = null, hintEl = null, searchInput = null
-          let entryCache = new Map()
-          const CSS = [
-            '.dsh-ctb-qs-backdrop{position:fixed;inset:0;z-index:2147483100;background:rgba(0,0,0,0.35);display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;}',
-            '.dsh-ctb-qs{width:440px;max-width:86vw;max-height:62vh;display:flex;flex-direction:column;background:rgba(28,30,36,0.98);border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 18px 50px rgba(0,0,0,0.5);overflow:hidden;color:#e8eaed;}',
-            '.dsh-ctb-qs-hint{padding:8px 12px;font:11px/1.4 system-ui;color:#9aa0a6;border-bottom:1px solid rgba(255,255,255,0.08);}',
-            '.dsh-ctb-qs-list{overflow-y:auto;padding:6px;}',
-            '.dsh-ctb-qs-item{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:6px;font:13px/1.4 system-ui;cursor:pointer;user-select:none;}',
-            '.dsh-ctb-qs-item.hi{background:rgba(88,120,220,0.35);}',
-            '.dsh-ctb-qs-item.cur .dsh-ctb-qs-name{font-weight:600;}',
-            '.dsh-ctb-qs-ic{width:8px;height:8px;border-radius:50%;flex:0 0 auto;}',
-            '.dsh-ctb-qs-ic.run{background:#4da3ff;box-shadow:0 0 6px #4da3ff;}',
-            '.dsh-ctb-qs-ic.kid{background:#7bd88f;box-shadow:0 0 6px #7bd88f;}',
-            '.dsh-ctb-qs-ic.dot{background:#4caf50;}',
-            '.dsh-ctb-qs-ic.none{background:rgba(255,255,255,0.15);}',
-            '.dsh-ctb-qs-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-            '.dsh-ctb-qs-ws{flex:0 0 auto;font-size:11px;color:#9aa0a6;}',
-            '.dsh-ctb-qs-hidecursor,.dsh-ctb-qs-hidecursor *{cursor:none !important;}',
-            '.dsh-ctb-qs-hintbar{display:flex;align-items:center;gap:8px;}',
-            '.dsh-ctb-qs-status{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-            '.dsh-ctb-qs-btn{flex:0 0 auto;background:none;border:none;color:inherit;font:14px/1 system-ui;cursor:pointer;padding:2px 6px;border-radius:4px;}',
-            '.dsh-ctb-qs-btn:hover{background:rgba(127,127,127,0.3);}',
-            '.dsh-ctb-qs-input{display:block;margin:8px 12px 0;padding:6px 10px;border-radius:6px;border:1px solid rgba(127,127,127,0.4);background:rgba(127,127,127,0.12);color:inherit;font:13px/1.4 system-ui;outline:none;}',
-            '.dsh-ctb-qs-wshead{display:flex;align-items:center;gap:8px;padding:9px 12px 7px;border-bottom:1px solid rgba(255,255,255,0.08);}',
-            '.dsh-ctb-qs-wstag{flex:0 0 auto;font:10px/1.4 system-ui;color:#9aa0a6;border:1px solid rgba(127,127,127,0.4);border-radius:3px;padding:1px 4px;}',
-            '.dsh-ctb-qs-wstitle{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 13px/1.4 system-ui;}',
-          ].join('\n')
-          const LIGHT_CSS = CSS + '\n' + [
-            '.dsh-ctb-qs-backdrop{background:rgba(0,0,0,0.18);}',
-            '.dsh-ctb-qs{background:rgba(252,252,253,0.98);border-color:rgba(0,0,0,0.12);color:#202124;}',
-            '.dsh-ctb-qs-hint{color:#5f6368;border-bottom-color:rgba(0,0,0,0.08);}',
-            '.dsh-ctb-qs-item.hi{background:rgba(88,120,220,0.18);}',
-            '.dsh-ctb-qs-ic.none{background:rgba(0,0,0,0.15);}',
-            '.dsh-ctb-qs-ws{color:#5f6368;}',
-          ].join('\n')
-          const close = (commit) => {
-            if (revealCursor !== null) { window.removeEventListener('mousemove', revealCursor, true); revealCursor = null }
-            if (backdrop !== null) { backdrop.remove(); backdrop = null }
-            if (styleEl !== null) { styleEl.remove(); styleEl = null }
-            panel = null
-            window.__dshCtbQuickOpen = false
-            if (commit === true && view[hi] !== undefined && view[hi] !== openCur) ctx.uiWorkspace.openSession(view[hi])
-            query = ''
-            entryCache = new Map()
-            try { document.querySelector('[data-lexical-editor]')?.focus() } catch { /* 忽略 */ }
-          }
-          const renderHi = () => {
-            if (panel === null) return
-            const rows = panel.querySelectorAll('.dsh-ctb-qs-item')
-            rows.forEach((r, i) => r.classList.toggle('hi', i === hi))
-            if (rows[hi] !== undefined) rows[hi].scrollIntoView({ block: 'nearest' })
-          }
-          const move = (d) => {
-            if (view.length === 0) return
-            hi = (hi + d + view.length) % view.length
-            renderHi()
-          }
-          /* 当前工作区名：含当前主会话的区；找不到取最近更新的区兜底。 */
-          const currentWsTitle = (cur) => {
-            try {
-              const rows = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
-              if (cur !== undefined) {
-                for (const row of rows) {
-                  if (Array.isArray(row?.sessionIds) && row.sessionIds.includes(cur)
-                    && typeof row.title === 'string' && row.title.length > 0) return row.title
-                }
-              }
-              let best = null
-              for (const row of rows) {
-                if (best === null || (row.updatedAt ?? 0) > (best.updatedAt ?? 0)) best = row
-              }
-              if (best !== null && typeof best.title === 'string' && best.title.length > 0) return best.title
-            } catch { /* 服务不可用 */ }
-            return undefined
-          }
-          /* ---------- 即时搜索：原文 / 全拼 / 首字母 模糊匹配 ----------
-             「帮我总结一下」可被 zj（首字母子序列）、总结（连续）、
-             总下（原文字序列）、zongjie（全拼）命中。 */
-          const isSubseq = (hay, needle) => {
-            if (needle.length === 0) return true
-            let j = 0
-            for (let i = 0; i < hay.length && j < needle.length; i++) {
-              if (hay[i] === needle[j]) j++
-            }
-            return j === needle.length
-          }
-          const entryOf = (id) => {
-            let e = entryCache.get(id)
-            if (e !== undefined) return e
-            const inf = (window.__dshCtbCycleInfo ?? {})[id] ?? {}
-            const title = String(inf.title ?? id)
-            const ws = typeof inf.ws === 'string' ? inf.ws : ''
-            const text = title + ' ' + ws
-            let ini = ''
-            let py = ''
-            for (const ch of text) {
-              const cp = ch.codePointAt(0)
-              if (PY !== null && cp >= 0x4E00 && cp <= 0x9FFF) {
-                const i = cp - 0x4E00
-                ini += PY.initials[i] ?? '_'
-                const code = PY.full.substring(i * 2, i * 2 + 2)
-                py += code === '~~' ? '' : PY.syllables[parseInt(code, 36)]
-              } else {
-                ini += ch.toLowerCase()
-                py += ch.toLowerCase()
-              }
-            }
-            e = { lower: text.toLowerCase(), ini, py }
-            entryCache.set(id, e)
-            return e
-          }
-          const matchEntry = (e, q) => {
-            if (e.lower.includes(q)) return 4
-            if (isSubseq(e.lower, q)) return 3
-            if (/^[\x20-\x7e]+$/.test(q)) {
-              if (e.py.includes(q)) return 4
-              if (isSubseq(e.py, q)) return 3
-              if (e.ini.length > 0 && isSubseq(e.ini, q)) return 2
-            }
-            return -1
-          }
-          const applyQuery = () => {
-            const q = query.trim().toLowerCase()
-            if (q === '') {
-              view = items.slice()
-              const ci = openCur !== undefined ? view.indexOf(openCur) : -1
-              hi = ci === -1 ? 0 : ci
-            } else {
-              view = items.filter(id => matchEntry(entryOf(id), q) >= 0)
-              hi = view.length > 0 ? 0 : -1
-            }
-            renderList()
-            updateStatus()
-          }
-          const renderList = () => {
-            if (box === null) return
-            while (box.firstChild !== null) box.removeChild(box.firstChild)
-            const info = window.__dshCtbCycleInfo ?? {}
-            view.forEach((id, i) => {
-              const inf = info[id] ?? {}
-              const row = document.createElement('div')
-              row.className = 'dsh-ctb-qs-item' + (inf.current === true ? ' cur' : '')
-              const icon = document.createElement('span')
-              icon.className = 'dsh-ctb-qs-ic ' + (inf.running === true ? 'run' : inf.kidRunning === true ? 'kid' : inf.unread === true ? 'dot' : 'none')
-              const name = document.createElement('span')
-              name.className = 'dsh-ctb-qs-name'
-              name.textContent = inf.title ?? id
-              row.appendChild(icon)
-              row.appendChild(name)
-              if (typeof inf.ws === 'string' && inf.ws.length > 0) {
-                const ws = document.createElement('span')
-                ws.className = 'dsh-ctb-qs-ws'
-                ws.textContent = inf.ws
-                row.appendChild(ws)
-              }
-              row.addEventListener('mousedown', (ev) => { ev.preventDefault(); hi = i; close(true) })
-              row.addEventListener('mouseenter', () => { if (hi !== i) { hi = i; renderHi() } })
-              box.appendChild(row)
-            })
-            if (view.length === 0) {
-              const empty = document.createElement('div')
-              empty.className = 'dsh-ctb-qs-item'
-              empty.style.opacity = '0.6'
-              empty.textContent = '无匹配 —— Backspace 删词'
-              box.appendChild(empty)
-            }
-            renderHi()
-          }
-          const updateStatus = () => {
-            if (hintEl === null) return
-            hintEl.textContent = query === ''
-              ? '输入即过滤（拼音/首字母/文字） · Tab/↑↓ 移动 · 松开 Ctrl 切走（没动过 = 留驻） · Esc 取消'
-              : '搜索 "' + query + '" · ' + String(view.length) + '/' + String(items.length) + ' 项 · Backspace 删词'
-          }
-          const open = () => {
-            const cycle = window.__dshCtbCycle
-            const info = window.__dshCtbCycleInfo
-            if (!Array.isArray(cycle) || cycle.length < 2 || info === undefined) return
-            items = cycle
-            const list = ctx.sessions.list.getSnapshot()
-            let cur
-            for (const id of list.ids) {
-              if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) { cur = id; break }
-            }
-            if (cur !== undefined && list.byId[cur]?.origin === 'subagent') cur = list.byId[cur].parentId ?? cur
-            openCur = cur
-            tabUp = false
-            const ci = cur !== undefined ? items.indexOf(cur) : -1
-            hi = ci === -1 ? 0 : ci
-            styleEl = document.createElement('style')
-            styleEl.textContent = ctx.theme.getTheme().active.colorScheme === 'light' ? LIGHT_CSS : CSS
-            document.head.appendChild(styleEl)
-            backdrop = document.createElement('div')
-            backdrop.className = 'dsh-ctb-qs-backdrop'
-            panel = document.createElement('div')
-            panel.className = 'dsh-ctb-qs'
-            /* 面板头：当前工作区（侧栏隐藏时的定位锚） */
-            const wsHead = document.createElement('div')
-            wsHead.className = 'dsh-ctb-qs-wshead'
-            const wsTag = document.createElement('span')
-            wsTag.className = 'dsh-ctb-qs-wstag'
-            wsTag.textContent = '工作区'
-            const wsTxt = document.createElement('span')
-            wsTxt.className = 'dsh-ctb-qs-wstitle'
-            /* 严格同源：优先取 qsInfo[cur].ws（= tab tooltip 的区后缀字段） */
-            const tipWs = (window.__dshCtbCycleInfo ?? {})[cur]?.ws
-            wsTxt.textContent = (typeof tipWs === 'string' && tipWs.length > 0 ? tipWs : currentWsTitle(cur)) ?? '—'
-            wsHead.appendChild(wsTag)
-            wsHead.appendChild(wsTxt)
-            panel.appendChild(wsHead)
-            /* 查询输入框：常驻 + 自动聚焦（IME 组合进这里，不再漏进聊天框） */
-            searchInput = document.createElement('input')
-            searchInput.type = 'text'
-            searchInput.className = 'dsh-ctb-qs-input'
-            searchInput.placeholder = '输入过滤：拼音 / 首字母 / 文字…'
-            searchInput.addEventListener('input', () => { query = searchInput.value; applyQuery() })
-            panel.appendChild(searchInput)
-            /* 状态行：过滤计数 + 操作提示 */
-            const hintBar = document.createElement('div')
-            hintBar.className = 'dsh-ctb-qs-hint dsh-ctb-qs-hintbar'
-            hintEl = document.createElement('span')
-            hintEl.className = 'dsh-ctb-qs-status'
-            hintBar.appendChild(hintEl)
-            panel.appendChild(hintBar)
-            box = document.createElement('div')
-            box.className = 'dsh-ctb-qs-list'
-            panel.appendChild(box)
-            backdrop.appendChild(panel)
-            backdrop.addEventListener('mousedown', (ev) => { if (ev.target === backdrop) close(false) })
-            document.body.appendChild(backdrop)
-            /* 键盘唤出：光标隐身，动鼠标才现身 */
-            backdrop.classList.add('dsh-ctb-qs-hidecursor')
-            revealCursor = () => { if (backdrop !== null) backdrop.classList.remove('dsh-ctb-qs-hidecursor') }
-            window.addEventListener('mousemove', revealCursor, true)
-            window.__dshCtbQuickOpen = true
-            searchInput.value = ''
-            applyQuery()
-            searchInput.focus()
-          }
-          const onKey = (e) => {
-            if (e.isComposing) return
-            if (window.__dshCtbQuickOpen === true) {
-              if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); return }
-              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(true); return }
-              if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); move(1); return }
-              if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); move(-1); return }
-              if (!e.metaKey && !e.altKey && e.key === 'Tab') {
-                e.preventDefault(); e.stopPropagation()
-                if (e.repeat === true && tabUp === false) return /* 开列表那一下的长按重复：不走位 */
-                move(e.shiftKey ? -1 : 1); return
-              }
-              return
-            }
-            if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
-              e.preventDefault(); e.stopPropagation()
-              open()
-            }
-          }
-          const onKeyUp = (e) => {
-            if (window.__dshCtbQuickOpen !== true) return
-            if (e.key === 'Tab') { tabUp = true; return }
-            if (e.key === 'Control') {
-              /* 焦点=当前：不退出，列表留驻继续浏览；动过才切走 */
-              if (view[hi] !== undefined && view[hi] !== openCur) close(true)
-            }
-          }
-          const onBlur = () => close(false)
-          document.addEventListener('keydown', onKey, true)
-          document.addEventListener('keyup', onKeyUp, true)
-          window.addEventListener('blur', onBlur)
-          return () => {
-            document.removeEventListener('keydown', onKey, true)
-            document.removeEventListener('keyup', onKeyUp, true)
-            window.removeEventListener('blur', onBlur)
-            close(false)
-            window.__dshCtbQuick = false
-          }
-        }, 'quick-switcher: ctrl+tab palette')
       },
     }
   },
