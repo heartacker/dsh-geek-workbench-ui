@@ -13,6 +13,8 @@
   "bugs": "https://github.com/heartacker/dsh-geek-workbench-ui/issues",
   "keywords": [
     "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
     "deepseek-harness",
     "titlebar",
     "tabs",
@@ -27,21 +29,29 @@
     "./client.styles": "./client.styles.js",
     "./client.chatwidth": "./client.chatwidth.js",
     "./client.pinyin": "./client.pinyin.js",
-    "./qrcode-vendor": "./qrcode-vendor.cjs"
+    "./qrcode-vendor": "./qrcode-vendor.cjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
     "client.styles.js",
     "client.chatwidth.js",
+    "client.pinyin.js",
     "qrcode-vendor.cjs",
     "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
     "docs",
     "README.md",
     "LICENSE",
-    "client.pinyin.js",
     "CHANGELOG.md"
   ],
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.chatwidth.js",
+    "test": "npm run check"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
