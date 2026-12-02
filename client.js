@@ -216,9 +216,12 @@
           }
           const updateWsButton = () => {
             const { row } = wsCurrentRow()
-            wsName.textContent = typeof row?.title === 'string' && row.title.length > 0 ? row.title : '工作区'
-            wsButton.title = (wsName.textContent ?? '') + ' · 点击切换本区会话'
-            renderTabs() /* 区名宽窄变化 → 重排标签条 */
+            const nextTitle = typeof row?.title === 'string' && row.title.length > 0 ? row.title : '工作区'
+            if (wsName.textContent !== nextTitle) {
+              wsName.textContent = nextTitle
+              wsButton.title = nextTitle + ' · 点击切换本区会话'
+              scheduleRenderTabs() /* 区名宽窄变化 → 重排标签条 */
+            }
             syncWinTitle() /* 当前会话变了 → 标题跟着变 */
           }
           const closeWsMenu = () => { wsMenu.hidden = true }
@@ -872,18 +875,20 @@
               if (renamingId !== id) return
               const next = input.value.trim()
               renamingId = undefined
-              if (next.length === 0 || next === original) { renderTabs(); return }
+              if (next.length === 0 || next === original) { lastLayoutKey = ''; renderTabs(); return }
               try {
                 /* 与侧栏双击重命名同一官方通道（sessions.using → binding.rename）。 */
                 const result = await ctx.sessions.using(id, { source: 'workspaceOperation' }, reference =>
                   reference.binding.session.rename(next))
                 if (result?.ok !== true) console.warn('geekui: rename rejected', result?.error)
               } catch (error) { console.warn('geekui: rename failed', error) }
+              lastLayoutKey = ''
               renderTabs()
             }
             const cancel = () => {
               if (renamingId !== id) return
               renamingId = undefined
+              lastLayoutKey = ''
               renderTabs()
             }
             input.addEventListener('keydown', (event) => {
@@ -905,7 +910,93 @@
             return []
           }
           const saveQueue = (key, ids) => {
-            try { localStorage.setItem(key, JSON.stringify(ids)) } catch { /* 忽略 */ }
+            const next = JSON.stringify(ids)
+            try {
+              if (localStorage.getItem(key) !== next) localStorage.setItem(key, next)
+            } catch { /* 忽略 */ }
+          }
+          /* 标签 DOM 复用池 + 布局指纹：避免高频状态推送重建节点（导致旋转动画归零抖动、点击丢失、反复重排卡顿）。 */
+          const tabNodes = new Map()
+          let lastLayoutKey = ''
+          let renderTabsRaf = 0
+          const scheduleRenderTabs = () => {
+            if (renderTabsRaf !== 0) return
+            renderTabsRaf = requestAnimationFrame(() => {
+              renderTabsRaf = 0
+              renderTabs()
+            })
+          }
+          const ensureTabNode = (id, summary, agg, labelLen, isCurrent, isKid, wsTitle) => {
+            let entry = tabNodes.get(id)
+            if (entry === undefined) {
+              const group = document.createElement('div')
+              group.className = 'dsh-ctb-tabgroup'
+              const tab = document.createElement('button')
+              tab.type = 'button'
+              tab.className = 'dsh-ctb-tab'
+              const label = document.createElement('span')
+              tab.appendChild(label)
+              tab.addEventListener('click', () => { ctx.uiWorkspace.openSession(id) })
+              tab.addEventListener('contextmenu', (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                beginTabRename(tab, id)
+              })
+              group.appendChild(tab)
+              entry = { group, tab, icon: null, label, chev: null }
+              tabNodes.set(id, entry)
+            }
+            entry.group.classList.toggle('is-kid', isKid)
+            entry.tab.toggleAttribute('data-current', isCurrent)
+            /* 重命名结束后恢复 label 节点 */
+            if (entry.label.parentNode !== entry.tab) {
+              entry.tab.querySelector('input.dsh-ctb-rename')?.remove()
+              entry.tab.appendChild(entry.label)
+            }
+            const nextText = Array.from(tabLabelCore(summary?.displayTitle)).slice(0, labelLen).join('')
+            if (entry.label.textContent !== nextText) entry.label.textContent = nextText
+            /* 已读无指示：icon 元素整个不渲染，位置让给文字；运行中复用同一节点不重置动画。 */
+            const wantIcon = agg.running ? 'spin' : agg.kidRunning ? 'spin dashed' : agg.unread ? 'dot' : ''
+            if (wantIcon === '') {
+              if (entry.icon !== null) {
+                entry.icon.remove()
+                entry.icon = null
+              }
+            } else {
+              if (entry.icon === null) {
+                entry.icon = document.createElement('span')
+                entry.icon.className = wantIcon
+                entry.tab.insertBefore(entry.icon, entry.label)
+              } else if (entry.icon.className !== wantIcon) {
+                entry.icon.className = wantIcon
+              }
+            }
+            const nextTitle = (summary?.displayTitle ?? id)
+              + (agg.running ? ' · 运行中' : agg.kidRunning ? ' · 子代理运行中' : agg.unread ? ' · 已完成，未查看' : '')
+              + (wsTitle !== undefined ? ' · ' + wsTitle : '')
+              + ' · 右键重命名'
+            if (entry.tab.title !== nextTitle) entry.tab.title = nextTitle
+            if (agg.hasKids) {
+              entry.group.classList.add('has-chev')
+              if (entry.chev === null) {
+                const chev = document.createElement('button')
+                chev.type = 'button'
+                chev.className = 'dsh-ctb-chev'
+                chev.innerHTML = CHEVRON_SVG
+                chev.addEventListener('click', () => { toggleChildMenu(chev, id) })
+                entry.chev = chev
+                entry.group.appendChild(chev)
+              }
+              const nextChevTitle = (summary?.displayTitle ?? id) + ' 的子代理'
+              if (entry.chev.title !== nextChevTitle) entry.chev.title = nextChevTitle
+            } else {
+              entry.group.classList.remove('has-chev')
+              if (entry.chev !== null) {
+                entry.chev.remove()
+                entry.chev = null
+              }
+            }
+            return entry.group
           }
           const renderTabs = () => {
             if (renamingId !== undefined) return /* 重命名输入中：冻结重渲染 */
@@ -1041,104 +1132,108 @@
             const fitZones = (labelLen, runIds, unreadIds, bIds) => {
               if (tabsStrip.clientWidth === 0) return false /* 传感器失效：按溢出处理 */
               tabsStrip.toggleAttribute('data-compact', labelLen < 4)
-              for (let node = tabsStrip.firstChild; node !== null;) {
-                const next = node.nextSibling
-                if (node !== wsButton && node !== tabsListButton) tabsStrip.removeChild(node)
-                node = next
-              }
-              for (const id of insertKids([...runIds, ...unreadIds, ...bIds])) {
+              const orderedIds = insertKids([...runIds, ...unreadIds, ...bIds])
+              const wantedGroups = orderedIds.map(id => {
                 const agg = aggregate(id)
                 const summary = list.byId[id]
-                const group = document.createElement('div')
-                group.className = 'dsh-ctb-tabgroup'
-                if (currentIsKid && id === currentId) group.classList.add('is-kid')
-                const tab = document.createElement('button')
-                tab.type = 'button'
-                tab.className = 'dsh-ctb-tab'
-                if (id === (currentIsKid ? currentId : currentTabId)) tab.setAttribute('data-current', '')
-                const label = document.createElement('span')
-                label.textContent = Array.from(tabLabelCore(summary?.displayTitle)).slice(0, labelLen).join('')
-                /* 已读无指示：icon 元素整个不渲染，位置让给文字。 */
-                if (agg.running || agg.kidRunning || agg.unread) {
-                  const icon = document.createElement('span')
-                  icon.className = agg.running ? 'spin' : agg.kidRunning ? 'spin dashed' : 'dot'
-                  tab.appendChild(icon)
+                const isKid = currentIsKid && id === currentId
+                const isCurrent = id === (currentIsKid ? currentId : currentTabId)
+                return ensureTabNode(id, summary, agg, labelLen, isCurrent, isKid, wsTitleOf.get(id))
+              })
+              const wantedSet = new Set(wantedGroups)
+              /* 先移除不在本轮的目标节点（保留 wsButton 与 tabsListButton） */
+              for (let node = tabsStrip.firstChild; node !== null;) {
+                const next = node.nextSibling
+                if (node !== wsButton && node !== tabsListButton && !wantedSet.has(node)) {
+                  tabsStrip.removeChild(node)
                 }
-                tab.appendChild(label)
-                tab.title = (summary?.displayTitle ?? id)
-                  + (agg.running ? ' · 运行中' : agg.kidRunning ? ' · 子代理运行中' : agg.unread ? ' · 已完成，未查看' : '')
-                  + (wsTitleOf.get(id) !== undefined ? ' · ' + wsTitleOf.get(id) : '')
-                  + ' · 右键重命名'
-                tab.addEventListener('click', () => { ctx.uiWorkspace.openSession(id) })
-                tab.addEventListener('contextmenu', (event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  beginTabRename(tab, id)
-                })
-                group.appendChild(tab)
-                if (agg.hasKids) {
-                  group.classList.add('has-chev')
-                  const chev = document.createElement('button')
-                  chev.type = 'button'
-                  chev.className = 'dsh-ctb-chev'
-                  chev.innerHTML = CHEVRON_SVG
-                  chev.title = (summary?.displayTitle ?? id) + ' 的子代理'
-                  chev.addEventListener('click', () => { toggleChildMenu(chev, id) })
-                  group.appendChild(chev)
+                node = next
+              }
+              /* 原位对齐顺序：已在正确位置的节点绝不移动（防 Chromium 重置 CSS 旋转动画） */
+              let cursor = wsButton.nextSibling
+              for (const group of wantedGroups) {
+                if (cursor === group) {
+                  cursor = group.nextSibling
+                } else {
+                  tabsStrip.insertBefore(group, cursor ?? tabsListButton)
                 }
-                tabsStrip.insertBefore(group, tabsListButton)
               }
               return tabsStrip.scrollWidth <= tabsStrip.clientWidth + 4 /* +3px 结构余量：边框/抗锯齿，非真溢出 */
             }
-            /* 当前在已读区时保底显示（阶段一就带上，绝不因裁剪消失）。 */
-            const currentZone = currentTabId === undefined ? undefined : zoneOf(currentTabId)
-            const baseB = currentZone === 'read' ? [currentTabId] : []
-            /* 阶段一：运行区+完成区全员（缩字 5→1，仍不够按
-               「完成区尾→运行区尾」省略，当前绝不省）。 */
-            let runIds = zoneRun
-            let unreadIds = zoneUnread
-            let labelLen = 6
-            while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
-            if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
-              const droppable = [...zoneUnread, ...zoneRun].filter(id => id !== currentTabId)
-              let lo = 0
-              let hi = droppable.length
-              while (lo < hi) {
-                const mid = Math.ceil((lo + hi) / 2)
-                const drop = new Set(droppable.slice(0, mid))
-                if (fitZones(1, zoneRun.filter(id => !drop.has(id)), zoneUnread.filter(id => !drop.has(id)), baseB)) lo = mid
-                else hi = mid - 1
+            /* 布局指纹：宽度、当前项、三区队列与各条目展示态未变时跳过重排与 DOM 测量。 */
+            const activeTabId = currentIsKid ? currentId : currentTabId
+            const keyParts = [
+              String(tabsStrip.clientWidth),
+              String(activeTabId ?? ''),
+              String(currentIsKid ? 1 : 0),
+              String(mains.length),
+            ]
+            for (const id of [...zoneRun, ...zoneUnread, ...zoneB]) {
+              const agg = aggregate(id)
+              keyParts.push(
+                id + '\x1f' + String(list.byId[id]?.displayTitle ?? '')
+                + '\x1f' + (agg.running ? '1' : '0') + (agg.kidRunning ? '1' : '0')
+                + (agg.unread ? '1' : '0') + (agg.hasKids ? '1' : '0')
+                + '\x1f' + String(wsTitleOf.get(id) ?? ''),
+              )
+            }
+            const layoutKey = keyParts.join('\x1e')
+            if (layoutKey !== lastLayoutKey) {
+              lastLayoutKey = layoutKey
+              /* 当前在已读区时保底显示（阶段一就带上，绝不因裁剪消失）。 */
+              const currentZone = currentTabId === undefined ? undefined : zoneOf(currentTabId)
+              const baseB = currentZone === 'read' ? [currentTabId] : []
+              /* 阶段一：运行区+完成区全员（缩字 5→1，仍不够按
+                 「完成区尾→运行区尾」省略，当前绝不省）。 */
+              let runIds = zoneRun
+              let unreadIds = zoneUnread
+              let labelLen = 6
+              while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
+              if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
+                const droppable = [...zoneUnread, ...zoneRun].filter(id => id !== currentTabId)
+                let lo = 0
+                let hi = droppable.length
+                while (lo < hi) {
+                  const mid = Math.ceil((lo + hi) / 2)
+                  const drop = new Set(droppable.slice(0, mid))
+                  if (fitZones(1, zoneRun.filter(id => !drop.has(id)), zoneUnread.filter(id => !drop.has(id)), baseB)) lo = mid
+                  else hi = mid - 1
+                }
+                const drop = new Set(droppable.slice(0, lo))
+                runIds = zoneRun.filter(id => !drop.has(id))
+                unreadIds = zoneUnread.filter(id => !drop.has(id))
+                fitZones(1, runIds, unreadIds, baseB)
+                labelLen = 1
               }
-              const drop = new Set(droppable.slice(0, lo))
-              runIds = zoneRun.filter(id => !drop.has(id))
-              unreadIds = zoneUnread.filter(id => !drop.has(id))
-              fitZones(1, runIds, unreadIds, baseB)
-              labelLen = 1
-            }
-            /* 阶段二：已读区补位——保留最新入区的 k 个（新→老渲染，裁老留新），
-               当前若在已读区强制在列。 */
-            const headReads = (k) => {
-              const shown = new Set(zoneB.slice(0, k))
-              if (currentZone === 'read') shown.add(currentTabId)
-              return zoneB.filter(id => shown.has(id))
-            }
-            let bShown = 0
-            if (labelLen > 1) {
-              let lo = 0
-              let hi = zoneB.length
-              while (lo < hi) {
-                const mid = Math.ceil((lo + hi) / 2)
-                if (fitZones(labelLen, runIds, unreadIds, headReads(mid))) lo = mid
-                else hi = mid - 1
+              /* 阶段二：已读区补位——保留最新入区的 k 个（新→老渲染，裁老留新），
+                 当前若在已读区强制在列。 */
+              const headReads = (k) => {
+                const shown = new Set(zoneB.slice(0, k))
+                if (currentZone === 'read') shown.add(currentTabId)
+                return zoneB.filter(id => shown.has(id))
               }
-              bShown = lo
-              fitZones(labelLen, runIds, unreadIds, headReads(bShown))
+              let bShown = 0
+              if (labelLen > 1) {
+                let lo = 0
+                let hi = zoneB.length
+                while (lo < hi) {
+                  const mid = Math.ceil((lo + hi) / 2)
+                  if (fitZones(labelLen, runIds, unreadIds, headReads(mid))) lo = mid
+                  else hi = mid - 1
+                }
+                bShown = lo
+                fitZones(labelLen, runIds, unreadIds, headReads(bShown))
+              }
+              lastShownIds = new Set([...runIds, ...unreadIds, ...headReads(bShown)])
+              /* 清理已不存在于会话列表的旧 DOM 缓存 */
+              for (const cachedId of tabNodes.keys()) {
+                if (list.byId[cachedId] === undefined) tabNodes.delete(cachedId)
+              }
+              const dropped = (zoneRun.length - runIds.length) + (zoneUnread.length - unreadIds.length)
+                + (zoneB.length - headReads(bShown).length)
+              tabsListButton.title = '会话（共 ' + String(mains.length) + ' 个'
+                + (dropped > 0 ? '，已折叠 ' + String(dropped) + ' 个' : '') + '，点击下拉切换）'
             }
-            lastShownIds = new Set([...runIds, ...unreadIds, ...headReads(bShown)])
-            const dropped = (zoneRun.length - runIds.length) + (zoneUnread.length - unreadIds.length)
-              + (zoneB.length - headReads(bShown).length)
-            tabsListButton.title = '会话（共 ' + String(mains.length) + ' 个'
-              + (dropped > 0 ? '，已折叠 ' + String(dropped) + ' 个' : '') + '，点击下拉切换）'
             /* 折叠数徽章：常显角标（99+ 封顶），tooltip 保留完整数。 */
             /* ② 通知分层：主 agent 完成/待交互 → 可点击跳转；子代理 → 被动聚合提示。
                待交互（approval/plan-review/question）单独弹窗提醒用户去选。 */
@@ -1292,20 +1387,20 @@
               monitorPanel.appendChild(row)
             }
           }
-          document.addEventListener('visibilitychange', renderTabs)
-          window.addEventListener('blur', renderTabs)
-          window.addEventListener('focus', renderTabs)
+          document.addEventListener('visibilitychange', scheduleRenderTabs)
+          window.addEventListener('blur', scheduleRenderTabs)
+          window.addEventListener('focus', scheduleRenderTabs)
           let stopTabsWorkspaces
           try {
             const workspaces = ctx.get('workspaces')
             if (workspaces?.list?.subscribe !== undefined) {
-              stopTabsWorkspaces = workspaces.list.subscribe(renderTabs)
+              stopTabsWorkspaces = workspaces.list.subscribe(scheduleRenderTabs)
             }
           } catch { /* workspaces 服务不可用：跳过订阅 */ }
-          const stopTabsList = ctx.sessions.list.subscribe(renderTabs)
+          const stopTabsList = ctx.sessions.list.subscribe(scheduleRenderTabs)
           const stopWsSync = ctx.sessions.list.subscribe(updateWsButton)
           const stopTitleSync = ctx.uiSession.sessionStatus.subscribe(syncWinTitle)
-          const stopTabsStatus = ctx.uiSession.sessionStatus.subscribe(renderTabs)
+          const stopTabsStatus = ctx.uiSession.sessionStatus.subscribe(scheduleRenderTabs)
           renderTabs()
 
           /* 定位：紧跟官方标题菜单（[data-windows-menu] 宿主）右侧。 */
@@ -1345,7 +1440,7 @@
           const menuHost = document.querySelector('[data-windows-menu]')
           if (menuHost !== null) tabsObserver.observe(menuHost)
           /* 条宽变化（窗口缩放/控件条移动）→ 重新自适应排布。 */
-          const tabsStripObserver = new ResizeObserver(() => { renderTabs() })
+          const tabsStripObserver = new ResizeObserver(() => { scheduleRenderTabs() })
           tabsStripObserver.observe(tabsStrip)
           document.body.appendChild(tabsStrip)
 
@@ -1408,9 +1503,11 @@
             if (typeof stopWsSync === 'function') stopWsSync()
             if (typeof stopTitleSync === 'function') stopTitleSync()
             if (typeof stopTabsWorkspaces === 'function') stopTabsWorkspaces()
-            document.removeEventListener('visibilitychange', renderTabs)
-            window.removeEventListener('blur', renderTabs)
-            window.removeEventListener('focus', renderTabs)
+            if (renderTabsRaf !== 0) { cancelAnimationFrame(renderTabsRaf); renderTabsRaf = 0 }
+            tabNodes.clear()
+            document.removeEventListener('visibilitychange', scheduleRenderTabs)
+            window.removeEventListener('blur', scheduleRenderTabs)
+            window.removeEventListener('focus', scheduleRenderTabs)
             if (typeof stopTabsStatus === 'function') stopTabsStatus()
             if (tabsRetry !== undefined) clearInterval(tabsRetry)
             if (tabsRetryStop !== undefined) clearTimeout(tabsRetryStop)
