@@ -360,6 +360,50 @@
           const notifyCheckItems = []
           let notifyEnabled = true
           try { notifyEnabled = localStorage.getItem('dsh-ctb-notify') !== 'off' } catch { /* 忽略 */ }
+          /* 提示音三档：'pending'（仅待交互）/ 'all'（待交互+完成）/ 'off'（静音） */
+          let soundMode = 'pending'
+          try {
+            const savedSound = localStorage.getItem('dsh-ctb-sound')
+            if (savedSound === 'pending' || savedSound === 'all' || savedSound === 'off') soundMode = savedSound
+          } catch { /* 忽略 */ }
+          const setSoundMode = (next) => {
+            soundMode = next
+            try { localStorage.setItem('dsh-ctb-sound', next) } catch { /* 忽略 */ }
+            renderMonitor()
+          }
+          const cycleSoundMode = () => {
+            setSoundMode(soundMode === 'pending' ? 'all' : soundMode === 'all' ? 'off' : 'pending')
+          }
+          const soundLabel = () => (soundMode === 'pending' ? '🔔 仅待交互响' : soundMode === 'all' ? '🔔 全部响' : '🔕 静音')
+          const playAlertTone = (kind) => {
+            if (soundMode === 'off') return
+            if (soundMode === 'pending' && kind !== 'pending') return
+            try {
+              const AudioCtx = window.AudioContext || window.webkitAudioContext
+              if (typeof AudioCtx !== 'function') return
+              const ac = new AudioCtx()
+              const play = (freq, start, dur, gainVal) => {
+                const osc = ac.createOscillator()
+                const gain = ac.createGain()
+                osc.type = 'sine'
+                osc.frequency.setValueAtTime(freq, ac.currentTime + start)
+                gain.gain.setValueAtTime(0.0001, ac.currentTime + start)
+                gain.gain.exponentialRampToValueAtTime(gainVal, ac.currentTime + start + 0.015)
+                gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + start + dur)
+                osc.connect(gain)
+                gain.connect(ac.destination)
+                osc.start(ac.currentTime + start)
+                osc.stop(ac.currentTime + start + dur + 0.02)
+              }
+              if (kind === 'pending') {
+                play(660, 0, 0.14, 0.06)
+                play(880, 0.12, 0.18, 0.06)
+              } else {
+                play(784, 0, 0.14, 0.045)
+              }
+              setTimeout(() => { try { void ac.close() } catch { /* 忽略 */ } }, 600)
+            } catch { /* 音频不可用 */ }
+          }
           const syncMenuChecks = () => {
             const preference = ctx.theme.getTheme().preference
             for (const item of checkItems) {
@@ -375,6 +419,9 @@
           /** 菜单分区定义：加自己的动作就在这里加一项。 */
           const sections = [
             { label: '导航', items: [
+              { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
+              { text: 'Prompt 片段库（Ctrl+Shift+K）', run: () => { openSnippetModal() } },
+              { text: '跳到下一个待交互 / 未读（Alt+N）', run: () => { jumpNextAttention() } },
               { text: '回到对话', run: () => ctx.layout.selectPanel(null) },
               { text: '插件页', run: () => ctx.layout.selectPanel('plugins') },
               { text: '切换左侧栏', run: () => ctx.layout.toggleSidebar() },
@@ -937,6 +984,64 @@
               if (localStorage.getItem(key) !== next) localStorage.setItem(key, next)
             } catch { /* 忽略 */ }
           }
+          /* Tab 右键菜单（固定 / 重命名）+ 固定集合持久化 */
+          const tabCtxMenu = document.createElement('div')
+          tabCtxMenu.className = 'dsh-ctb-tabmenu'
+          tabCtxMenu.setAttribute('role', 'menu')
+          tabCtxMenu.hidden = true
+          const closeTabCtxMenu = () => { tabCtxMenu.hidden = true }
+          let pinnedSet = new Set(loadQueue('dsh-ctb-pinned'))
+          const togglePinTab = (id) => {
+            if (pinnedSet.has(id)) pinnedSet.delete(id)
+            else pinnedSet.add(id)
+            saveQueue('dsh-ctb-pinned', [...pinnedSet])
+            lastLayoutKey = ''
+            renderTabs()
+          }
+          const openTabCtxMenu = (event, tab, id) => {
+            event.preventDefault()
+            event.stopPropagation()
+            tabCtxMenu.replaceChildren()
+            const addAction = (text, fn) => {
+              const btn = document.createElement('button')
+              btn.type = 'button'
+              btn.className = 'item'
+              btn.textContent = text
+              btn.addEventListener('click', () => { closeTabCtxMenu(); fn() })
+              tabCtxMenu.appendChild(btn)
+            }
+            addAction(pinnedSet.has(id) ? '取消固定标签' : '固定到最前 📌', () => togglePinTab(id))
+            addAction('重命名会话（或双击）', () => beginTabRename(tab, id))
+            tabCtxMenu.hidden = false
+            const width = tabCtxMenu.getBoundingClientRect().width
+            tabCtxMenu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)) + 'px'
+            tabCtxMenu.style.top = Math.min(event.clientY + 4, window.innerHeight - 90) + 'px'
+          }
+          /* Alt+N：一键跳到下一个「待交互（优先）→ 未读」会话 */
+          const jumpNextAttention = () => {
+            const list = ctx.sessions.list.getSnapshot()
+            const status = ctx.uiSession.sessionStatus.getSnapshot()
+            let cur
+            for (const id of list.ids) {
+              if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) { cur = id; break }
+            }
+            const archived = archivedIdSet()
+            const pending = []
+            const unread = []
+            for (const id of list.ids) {
+              const s = list.byId[id]
+              if (s === undefined || s.origin === 'subagent' || s.blank || archived.has(id)) continue
+              const st = status.get(id)
+              const kind = st?.pendingInteraction?.kind
+              if (kind === 'approval' || kind === 'plan-review' || kind === 'question') pending.push(id)
+              else if (st?.completionUnread === true) unread.push(id)
+            }
+            const pool = pending.length > 0 ? pending : unread
+            if (pool.length === 0) return
+            const idx = pool.indexOf(cur)
+            const target = pool[(idx + 1) % pool.length]
+            if (target !== undefined) ctx.uiWorkspace.openSession(target)
+          }
           /* 标签 DOM 复用池 + 布局指纹：避免高频状态推送重建节点（导致旋转动画归零抖动、点击丢失、反复重排卡顿）。 */
           const tabNodes = new Map()
           let lastLayoutKey = ''
@@ -959,16 +1064,20 @@
               const label = document.createElement('span')
               tab.appendChild(label)
               tab.addEventListener('click', () => { ctx.uiWorkspace.openSession(id) })
-              tab.addEventListener('contextmenu', (event) => {
+              tab.addEventListener('dblclick', (event) => {
                 event.preventDefault()
                 event.stopPropagation()
                 beginTabRename(tab, id)
+              })
+              tab.addEventListener('contextmenu', (event) => {
+                openTabCtxMenu(event, tab, id)
               })
               group.appendChild(tab)
               entry = { group, tab, icon: null, label, chev: null }
               tabNodes.set(id, entry)
             }
             entry.group.classList.toggle('is-kid', isKid)
+            entry.group.classList.toggle('is-pinned', pinnedSet.has(id))
             entry.tab.toggleAttribute('data-current', isCurrent)
             /* 重命名结束后恢复 label 节点 */
             if (entry.label.parentNode !== entry.tab) {
@@ -994,9 +1103,10 @@
               }
             }
             const nextTitle = (summary?.displayTitle ?? id)
+              + (pinnedSet.has(id) ? ' · 已固定' : '')
               + (agg.running ? ' · 运行中' : agg.kidRunning ? ' · 子代理运行中' : agg.unread ? ' · 已完成，未查看' : '')
               + (wsTitle !== undefined ? ' · ' + wsTitle : '')
-              + ' · 右键重命名'
+              + ' · 双击重命名 / 右键菜单'
             if (entry.tab.title !== nextTitle) entry.tab.title = nextTitle
             if (agg.hasKids) {
               entry.group.classList.add('has-chev')
@@ -1121,12 +1231,14 @@
             saveQueue('dsh-ctb-zone-running', runningQ)
             saveQueue('dsh-ctb-zone-unread', unreadQ)
             saveQueue('dsh-ctb-zone-read', readQ)
-            const zoneRun = runningQ.slice(0, 19)
-            const zoneUnread = unreadQ.slice(0, 10)
+            const pinnedIds = [...pinnedSet].filter(id => known.has(id))
+            const pinFilter = id => !pinnedSet.has(id)
+            const zoneRun = [...pinnedIds, ...runningQ.filter(pinFilter).slice(0, 19)]
+            const zoneUnread = unreadQ.filter(pinFilter).slice(0, 10)
             /* 已读区渲染 = 最新入区在前（紧邻完成区），最老在后（⋯ 端）。 */
-            const zoneB = readQ.slice().reverse()
+            const zoneB = readQ.filter(pinFilter).slice().reverse()
             /* Ctrl+Tab 轮换序 = 三区队列拼接（与条子视觉序一致，折叠在列）。 */
-            window.__dshCtbCycle = [...runningQ, ...unreadQ, ...zoneB]
+            window.__dshCtbCycle = [...pinnedIds, ...runningQ.filter(pinFilter), ...unreadQ.filter(pinFilter), ...zoneB]
             /* 快速切换器条目信息（标题/工作区/状态），与轮换序同源。 */
             const qsInfo = {}
             for (const id of window.__dshCtbCycle) {
@@ -1213,7 +1325,7 @@
               while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
               if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
                 const droppable = [...zoneUnread.slice().reverse(), ...zoneRun.slice().reverse()]
-                  .filter(id => id !== currentTabId)
+                  .filter(id => id !== currentTabId && !pinnedSet.has(id))
                 let lo = 0
                 let hi = droppable.length
                 while (lo < hi) {
@@ -1326,6 +1438,8 @@
               else prevCompletion.set(id, 'idle')
             }
             if (notifyEnabled) {
+              if (doneMains.length > 0 || doneKids.length > 0) playAlertTone('done')
+              if (pendingMains.length > 0) playAlertTone('pending')
               for (const id of doneMains) {
                 notify('✅ 任务完成 · ' + (list.byId[id]?.displayTitle ?? '会话'), '点击打开会话查看结果', id)
               }
@@ -1431,14 +1545,37 @@
             const head = document.createElement('div')
             head.className = 'mhead'
             const headTitle = document.createElement('span')
-            headTitle.textContent = '通知中心'
-            const headStat = document.createElement('span')
             const parts = []
             if (pendingCount > 0) parts.push('待交互 ' + String(pendingCount))
             if (runningCount > 0) parts.push('运行中 ' + String(runningCount))
             if (unreadCount > 0) parts.push('待查看 ' + String(unreadCount))
-            headStat.textContent = parts.length > 0 ? parts.join(' · ') : '全部空闲'
-            head.append(headTitle, headStat)
+            headTitle.textContent = '通知中心' + (parts.length > 0 ? ' · ' + parts.join(' / ') : '')
+            const headActs = document.createElement('span')
+            headActs.className = 'macts'
+            const soundBtn = document.createElement('button')
+            soundBtn.type = 'button'
+            soundBtn.className = 'mclear'
+            soundBtn.textContent = soundLabel()
+            soundBtn.title = '点击切换提示音模式（仅待交互 / 全部 / 静音）'
+            soundBtn.addEventListener('click', () => { cycleSoundMode() })
+            headActs.appendChild(soundBtn)
+            if (unreadCount > 0) {
+              const markBtn = document.createElement('button')
+              markBtn.type = 'button'
+              markBtn.className = 'mclear'
+              markBtn.textContent = '全标已读'
+              markBtn.title = '将全部待查看会话标为已读'
+              markBtn.addEventListener('click', () => {
+                for (const r of rows) {
+                  if (!r.pending && !r.running) {
+                    try { ctx.uiSession.markCompletionRead?.(r.id) } catch { /* 忽略 */ }
+                  }
+                }
+                scheduleRenderTabs()
+              })
+              headActs.appendChild(markBtn)
+            }
+            head.append(headTitle, headActs)
             monitorPanel.appendChild(head)
             rows.sort((a, b) => (Number(b.pending) - Number(a.pending)) || (Number(b.running) - Number(a.running)))
             if (rows.length === 0 && notifyLog.length === 0) {
@@ -1582,7 +1719,209 @@
           /* 条宽变化（窗口缩放/控件条移动）→ 重新自适应排布。 */
           const tabsStripObserver = new ResizeObserver(() => { scheduleRenderTabs() })
           tabsStripObserver.observe(tabsStrip)
+          /* 滚轮横滑标签条 */
+          const onTabsWheel = (event) => {
+            if (event.deltaY === 0 || tabsStrip.scrollWidth <= tabsStrip.clientWidth) return
+            event.preventDefault()
+            tabsStrip.scrollLeft += event.deltaY
+          }
+          tabsStrip.addEventListener('wheel', onTabsWheel, { passive: false })
           document.body.appendChild(tabsStrip)
+          document.body.appendChild(tabCtxMenu)
+
+          /* ---- 命令面板（Ctrl+Shift+P）& Prompt 片段库（Ctrl+Shift+K）---- */
+          const matchQuery = (text, q) => {
+            const needle = q.trim().toLowerCase()
+            if (needle === '') return true
+            const raw = String(text ?? '').toLowerCase()
+            if (raw.includes(needle)) return true
+            if (PY !== null && typeof PY.match === 'function') {
+              try { return PY.match(raw, needle) } catch { /* 忽略 */ }
+            }
+            return false
+          }
+          let modalBackdrop = null
+          const closeModal = () => {
+            if (modalBackdrop !== null) {
+              modalBackdrop.remove()
+              modalBackdrop = null
+            }
+          }
+          const openCommandPalette = () => {
+            closeModal()
+            closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            const commands = [
+              { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', run: () => jumpNextAttention() },
+              { title: '打开通知中心（监控 / 问答）', hint: '通知', run: () => toggleMonitor() },
+              { title: '打开 Prompt 片段库', hint: 'Ctrl+Shift+K', run: () => openSnippetModal() },
+              { title: '切换浅色 / 深色主题', hint: '主题', run: () => {
+                const s = ctx.theme.getTheme().active.colorScheme
+                ctx.theme.setTheme(s === 'dark' ? 'light' : 'dark')
+              } },
+              { title: '主题：跟随系统', hint: '主题', run: () => ctx.theme.setTheme('system') },
+              { title: '切换左侧栏', hint: '布局', run: () => ctx.layout.toggleSidebar() },
+              { title: '切换右侧栏', hint: 'Ctrl+Alt+B', run: () => {
+                if (ctx.sidebarRight.mounted.getSnapshot() !== undefined) ctx.sidebarRight.toggleExpanded()
+              } },
+              { title: '手机访问二维码', hint: '网络', run: () => { void showShare() } },
+              { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', run: () => cycleSoundMode() },
+              { title: '聊天宽度：默认', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
+              { title: '聊天宽度：1080', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1080'); syncWidthButton() } },
+              { title: '聊天宽度：1200', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1200'); syncWidthButton() } },
+              { title: '聊天宽度：1440', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1440'); syncWidthButton() } },
+              { title: '聊天宽度：全宽', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('full'); syncWidthButton() } },
+              { title: '回到对话', hint: '导航', run: () => ctx.layout.selectPanel(null) },
+              { title: '打开插件页', hint: '导航', run: () => ctx.layout.selectPanel('plugins') },
+            ]
+            const backdrop = document.createElement('div')
+            backdrop.className = 'dsh-ctb-qs-backdrop'
+            const box = document.createElement('div')
+            box.className = 'dsh-ctb-qs'
+            const input = document.createElement('input')
+            input.type = 'text'
+            input.className = 'dsh-ctb-qs-input'
+            input.placeholder = '输入命令（支持拼音 / 关键字）…'
+            const listEl = document.createElement('div')
+            listEl.className = 'dsh-ctb-qs-list'
+            let hi = 0
+            let filtered = commands
+            const renderList = () => {
+              filtered = commands.filter(c => matchQuery(c.title + ' ' + c.hint, input.value))
+              if (hi >= filtered.length) hi = Math.max(0, filtered.length - 1)
+              listEl.replaceChildren()
+              filtered.forEach((cmd, idx) => {
+                const row = document.createElement('div')
+                row.className = 'dsh-ctb-qs-item' + (idx === hi ? ' hi' : '')
+                const name = document.createElement('span')
+                name.className = 'dsh-ctb-qs-name'
+                name.textContent = cmd.title
+                const ws = document.createElement('span')
+                ws.className = 'dsh-ctb-qs-ws'
+                ws.textContent = cmd.hint
+                row.append(name, ws)
+                row.addEventListener('mouseenter', () => { hi = idx; renderList() })
+                row.addEventListener('click', () => { closeModal(); cmd.run() })
+                listEl.appendChild(row)
+              })
+            }
+            input.addEventListener('input', () => { hi = 0; renderList() })
+            input.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape') { e.preventDefault(); closeModal() }
+              else if (e.key === 'ArrowDown') { e.preventDefault(); if (filtered.length > 0) { hi = (hi + 1) % filtered.length; renderList() } }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length > 0) { hi = (hi - 1 + filtered.length) % filtered.length; renderList() } }
+              else if (e.key === 'Enter') { e.preventDefault(); const pick = filtered[hi]; closeModal(); pick?.run() }
+            })
+            backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) closeModal() })
+            box.append(input, listEl)
+            backdrop.appendChild(box)
+            document.body.appendChild(backdrop)
+            modalBackdrop = backdrop
+            renderList()
+            input.focus()
+          }
+
+          const DEFAULT_SNIPPETS = [
+            { title: '代码审查', text: '请帮我审查上述改动，重点关注边界条件、潜在 Bug 和性能问题。' },
+            { title: '总结变更', text: '请用简洁的要点总结本次改动的核心内容和影响范围。' },
+            { title: '解释报错', text: '请分析这个报错的根本原因，并给出最小化修复方案。' },
+            { title: '精简回复', text: '请直接给结论和关键代码，不要展开背景铺垫。' },
+          ]
+          const loadSnippets = () => {
+            try {
+              const raw = JSON.parse(localStorage.getItem('dsh-ctb-snippets') || 'null')
+              if (Array.isArray(raw) && raw.length > 0) return raw.filter(s => typeof s?.title === 'string' && typeof s?.text === 'string')
+            } catch { /* 忽略 */ }
+            return DEFAULT_SNIPPETS.slice()
+          }
+          const saveSnippets = (list) => {
+            try { localStorage.setItem('dsh-ctb-snippets', JSON.stringify(list)) } catch { /* 忽略 */ }
+          }
+          const openSnippetModal = () => {
+            closeModal()
+            closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            let snippets = loadSnippets()
+            const backdrop = document.createElement('div')
+            backdrop.className = 'dsh-ctb-qs-backdrop'
+            const box = document.createElement('div')
+            box.className = 'dsh-ctb-qs'
+            const input = document.createElement('input')
+            input.type = 'text'
+            input.className = 'dsh-ctb-qs-input'
+            input.placeholder = '搜索 Prompt 片段（Enter 插入到输入框）…'
+            const listEl = document.createElement('div')
+            listEl.className = 'dsh-ctb-qs-list'
+            let hi = 0
+            let filtered = snippets
+            const insertSnippet = (text) => {
+              closeModal()
+              if (typeof window.__dshCtbInsertText === 'function') window.__dshCtbInsertText(text)
+            }
+            const renderList = () => {
+              filtered = snippets.filter(s => matchQuery(s.title + ' ' + s.text, input.value))
+              if (hi >= filtered.length) hi = Math.max(0, filtered.length - 1)
+              listEl.replaceChildren()
+              filtered.forEach((s, idx) => {
+                const row = document.createElement('div')
+                row.className = 'dsh-ctb-qs-item' + (idx === hi ? ' hi' : '')
+                const name = document.createElement('span')
+                name.className = 'dsh-ctb-qs-name'
+                name.textContent = s.title + ' — ' + s.text
+                name.title = s.text
+                const del = document.createElement('button')
+                del.type = 'button'
+                del.className = 'dsh-ctb-qs-btn'
+                del.textContent = '×'
+                del.title = '删除片段'
+                del.addEventListener('click', (e) => {
+                  e.stopPropagation()
+                  snippets = snippets.filter(x => x !== s)
+                  saveSnippets(snippets)
+                  renderList()
+                })
+                row.append(name, del)
+                row.addEventListener('mouseenter', () => { hi = idx; renderList() })
+                row.addEventListener('click', () => insertSnippet(s.text))
+                listEl.appendChild(row)
+              })
+            }
+            const addBar = document.createElement('div')
+            addBar.className = 'dsh-ctb-snip-bar'
+            const titleIn = document.createElement('input')
+            titleIn.type = 'text'
+            titleIn.placeholder = '新片段标题'
+            titleIn.style.maxWidth = '110px'
+            const textIn = document.createElement('input')
+            textIn.type = 'text'
+            textIn.placeholder = '片段内容…'
+            const addBtn = document.createElement('button')
+            addBtn.type = 'button'
+            addBtn.textContent = '添加'
+            addBtn.addEventListener('click', () => {
+              const t = titleIn.value.trim()
+              const c = textIn.value.trim()
+              if (t === '' || c === '') return
+              snippets.unshift({ title: t, text: c })
+              saveSnippets(snippets)
+              titleIn.value = ''
+              textIn.value = ''
+              renderList()
+            })
+            addBar.append(titleIn, textIn, addBtn)
+            input.addEventListener('input', () => { hi = 0; renderList() })
+            input.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape') { e.preventDefault(); closeModal() }
+              else if (e.key === 'ArrowDown') { e.preventDefault(); if (filtered.length > 0) { hi = (hi + 1) % filtered.length; renderList() } }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length > 0) { hi = (hi - 1 + filtered.length) % filtered.length; renderList() } }
+              else if (e.key === 'Enter') { e.preventDefault(); const pick = filtered[hi]; if (pick !== undefined) insertSnippet(pick.text) }
+            })
+            backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) closeModal() })
+            box.append(input, listEl, addBar)
+            backdrop.appendChild(box)
+            document.body.appendChild(backdrop)
+            modalBackdrop = backdrop
+            renderList()
+            input.focus()
+          }
 
           bar.append(sidebarLeftButton, sidebarRightButton, shareButton, themeButton, menuButton, bellButton)
 
@@ -1594,9 +1933,20 @@
             if (!sharePanel.hidden && !bar.contains(event.target) && !sharePanel.contains(event.target)) closeShare()
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
+            if (!tabCtxMenu.hidden && !tabCtxMenu.contains(event.target)) closeTabCtxMenu()
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu() }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); closeModal(); return }
+            if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+              event.preventDefault()
+              jumpNextAttention()
+            } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
+              event.preventDefault()
+              openCommandPalette()
+            } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
+              event.preventDefault()
+              openSnippetModal()
+            }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
           document.addEventListener('keydown', onKeyDown, true)
@@ -1667,7 +2017,10 @@
             barResizeObserver.disconnect()
             window.removeEventListener('resize', syncTabsRight)
             try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 已移除 */ }
+            closeModal()
+            tabsStrip.removeEventListener('wheel', onTabsWheel)
             tabsStrip.remove()
+            tabCtxMenu.remove()
             tabMenu.remove()
             childMenu.remove()
             wsMenu.remove()
@@ -1850,6 +2203,37 @@
             const txt = readComposerText().trim()
             if (txt.length > 0) state.pendingSent = { text: txt, at: Date.now() }
           }
+          /* 会话级草稿自动保存与恢复（按 sid 存 localStorage，发送后自动清空） */
+          const draftKey = (sid) => 'dsh-ctb-draft:' + sid
+          let draftTimer = 0
+          const saveDraft = (sid, text) => {
+            if (sid === undefined) return
+            try {
+              if (text.trim().length === 0) localStorage.removeItem(draftKey(sid))
+              else localStorage.setItem(draftKey(sid), text)
+            } catch { /* 忽略 */ }
+          }
+          const loadDraft = (sid) => {
+            if (sid === undefined) return ''
+            try { return localStorage.getItem(draftKey(sid)) || '' } catch { return '' }
+          }
+          const restoreDraftIfEmpty = (sid) => {
+            if (sid === undefined || state.editor === null) return
+            const saved = loadDraft(sid)
+            if (saved.length === 0) return
+            setTimeout(() => {
+              if (state.sid !== sid || state.editor === null) return
+              if (readComposerText().trim().length === 0) setText(saved, 'end')
+            }, 80)
+          }
+          window.__dshCtbInsertText = (snippet) => {
+            bind()
+            if (state.editor === null) return
+            const cur = readComposerText()
+            const next = cur.trim().length > 0 ? cur + '\n' + snippet : snippet
+            setText(next, 'end')
+            saveDraft(state.sid, next)
+          }
           /* 用户动手改了召回内容 → 立刻脱钩：修改版成为新草稿，
              翻页不再覆盖它；发送时按新条目入史 */
           const onInput = () => {
@@ -1858,6 +2242,12 @@
                 state.draft = readComposerText()
                 state.pointer = -1
               }
+              if (draftTimer !== 0) clearTimeout(draftTimer)
+              const sid = state.sid
+              draftTimer = setTimeout(() => {
+                draftTimer = 0
+                if (state.sid === sid) saveDraft(sid, readComposerText())
+              }, 250)
             } catch { /* 忽略 */ }
           }
           const bind = () => {
@@ -1879,6 +2269,7 @@
             state.stack = state.sid !== undefined ? loadStack(state.sid) : []
             state.pointer = -1
             state.draft = null
+            restoreDraftIfEmpty(state.sid)
           }
           const poll = setInterval(() => {
             try {
@@ -1893,6 +2284,7 @@
                       state.stack = state.stack.slice(0, 50)
                       saveStack()
                     }
+                    saveDraft(state.sid, '')
                   }
                   state.pendingSent = undefined
                   state.pointer = -1
@@ -1909,14 +2301,18 @@
           const listStop = ctx.sessions.list.subscribe(() => {
             const sid = currentSid()
             if (sid !== state.sid) {
+              if (state.sid !== undefined && state.editor !== null) saveDraft(state.sid, readComposerText())
               state.sid = sid
               state.stack = sid !== undefined ? loadStack(sid) : []
               state.pointer = -1
               state.draft = null
+              restoreDraftIfEmpty(sid)
             }
           })
           return () => {
             clearInterval(poll)
+            if (draftTimer !== 0) clearTimeout(draftTimer)
+            delete window.__dshCtbInsertText
             window.__dshCtbInputHistory = false
             if (typeof listStop === 'function') listStop()
             if (state.composer !== null) {
