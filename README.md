@@ -1,8 +1,24 @@
 # @heartacker/dsh-geek-workbench-ui — DSH 极客 UI 工作台
 
+[![DSH 插件](https://img.shields.io/badge/DSH-插件-6f42c1)](https://github.com/heartacker/dsh-geek-workbench-ui)
+[![平台](https://img.shields.io/badge/平台-Windows-0078D6?logo=windows)](https://github.com/heartacker/dsh-geek-workbench-ui)
+[![npm](https://img.shields.io/npm/v/@heartacker/dsh-geek-workbench-ui?logo=npm)](https://www.npmjs.com/package/@heartacker/dsh-geek-workbench-ui)
+[![downloads](https://img.shields.io/npm/dt/@heartacker/dsh-geek-workbench-ui)](https://www.npmjs.com/package/@heartacker/dsh-geek-workbench-ui)
+[![stars](https://img.shields.io/github/stars/heartacker/dsh-geek-workbench-ui?logo=github)](https://github.com/heartacker/dsh-geek-workbench-ui/stargazers)
+[![last commit](https://img.shields.io/github/last-commit/heartacker/dsh-geek-workbench-ui)](https://github.com/heartacker/dsh-geek-workbench-ui/commits)
+[![license](https://img.shields.io/npm/l/@heartacker/dsh-geek-workbench-ui)](./LICENSE)
+
 DeepSeek Harness **桌面版（Windows）**的极客 UI 工作台：标题栏、会话 Tab 条、
 聊天宽度、侧栏细节、手机访问二维码。客户端半（client.js）负责全部界面定制，
 宿主半（index.js）注册 web-server 路由托管手机访问的 web 实例。
+
+> [!TIP]
+> 开源靠爱发电，也可以靠投喂 —— 一点 token、一杯咖啡，都会变成下一行代码。
+
+| ⚡ 买点 token · 让 AI 写得更 6 | ☕ 请喝杯咖啡 · 给作者提提神 |
+| :---: | :---: |
+| ![微信收款码 · 给 AI 买 token](docs/sponsor-wechat.png) | ![支付宝收款码 · 请作者喝咖啡](docs/sponsor-alipay.png) |
+| 微信扫一扫 | 支付宝扫一扫 |
 
 ![DSH 极客 UI 工作台](docs/screenshot.png)
 
@@ -155,6 +171,17 @@ flowchart TD
 ## 安装
 
 需要 Windows 桌面版 DSH（标题栏定制依赖 Windows caption overlay）。
+
+> [!TIP]
+> **懒人一键装**：把下面代码块整段复制、粘贴给你的 DSH AI 助手，它会帮你装好 👇
+
+```text
+为我的 DeepSeek Harness（Windows 桌面版）安装插件 @heartacker/dsh-geek-workbench-ui ——
+极客 UI 工作台：标题栏、会话 Tab 条、聊天宽度、侧栏细节、手机访问二维码。
+GitHub 仓库：https://github.com/heartacker/dsh-geek-workbench-ui
+npm 包：@heartacker/dsh-geek-workbench-ui
+请执行：install_bundle @heartacker/dsh-geek-workbench-ui
+```
 
 **方式一：GitHub 直装**（让 agent 执行，或用 plugin_manager）：
 
