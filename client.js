@@ -48,11 +48,6 @@
         ctx.effect(() => {
           const root = document.documentElement
           if (!root.hasAttribute('data-windows-titlebar')) return undefined
-          /* 兜底清理历史版本残留的 < 40px 标题栏高度，避免与 Windows 40px WCO 按钮区产生底部缺口。 */
-          const curTbHeight = parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height'))
-          if (Number.isFinite(curTbHeight) && curTbHeight < 40) {
-            root.style.setProperty('--dsh-windows-titlebar-height', '40px')
-          }
           const element = document.createElement('style')
           element.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
           element.textContent = CSS
@@ -164,8 +159,8 @@
           wsButton.className = 'dsh-ctb-wsbtn'
           wsButton.title = '当前工作区 · 点击切换本区会话'
           wsButton.setAttribute('aria-haspopup', 'menu')
-          /* 固定宽 + 图标：区名长短绝不挤后面的标签（布局内联保底） */
-          wsButton.style.cssText = 'width:120px;height:28px;padding:0 8px;margin-right:4px;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;background:transparent;font:inherit;font-size:12px;line-height:1;cursor:default;white-space:nowrap;-webkit-app-region:no-drag;'
+          /* 自适应宽 + 图标：最大宽随侧栏可用空间动态调整，尽量不截断区名 */
+          wsButton.style.cssText = 'width:auto;max-width:140px;height:calc(100% - 8px);padding:0 8px;margin-right:4px;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;background:transparent;font:inherit;font-size:12px;line-height:1;cursor:default;white-space:nowrap;-webkit-app-region:no-drag;'
           const wsIcon = document.createElement('span')
           wsIcon.className = 'dsh-ctb-wsbtn-ic'
           wsIcon.style.cssText = 'flex:0 0 auto;display:inline-flex;'
@@ -227,6 +222,7 @@
             if (wsName.textContent !== nextTitle) {
               wsName.textContent = nextTitle
               wsButton.title = nextTitle + ' · 点击切换本区会话'
+              placeTabs() /* 区名宽窄变化 → 重算右对齐位置 */
               scheduleRenderTabs() /* 区名宽窄变化 → 重排标签条 */
             }
             syncWinTitle() /* 当前会话变了 → 标题跟着变 */
@@ -1410,19 +1406,48 @@
           const stopTabsStatus = ctx.uiSession.sessionStatus.subscribe(scheduleRenderTabs)
           renderTabs()
 
-          /* 定位：紧跟官方标题菜单（[data-windows-menu] 宿主）右侧。 */
+          /* 定位：侧栏展开时让首个 tab 左缘对齐侧栏右缘（主内容区左缘），
+             wsButton 紧贴侧栏右缘靠右对齐；侧栏折叠或过窄时紧跟官方标题菜单右侧。 */
+          let observedSidebar = null
+          const findSidebarEl = () => {
+            const aside = document.querySelector('aside')
+            if (aside !== null) return aside
+            const logo = document.querySelector('[class*="logoRow"]')
+            return logo?.parentElement ?? null
+          }
+          const sidebarResizeObserver = new ResizeObserver(() => { placeTabs() })
           const placeTabs = () => {
             const host = document.querySelector('[data-windows-menu]')
             if (host === null) return false
-            /* 零延迟跟随：官方菜单 left = var(--dsh-windows-menu-start)，
-               侧栏折叠时该变量纯 CSS 翻转。测出「变量 → 菜单右缘」的固定
-               偏移，把 tab 条 left 挂到同一变量上——折叠瞬间同帧跟随，
-               不再靠 0/150/350ms 的追赶重测。 */
             const rect = host.getBoundingClientRect()
             const raw = getComputedStyle(document.documentElement)
               .getPropertyValue('--dsh-windows-menu-start').trim()
             const base = parseFloat(raw) || 48
             const offset = Math.ceil(rect.right - base + 8)
+            const menuLeft = Math.ceil(rect.right + 8)
+            if (!leftCollapsed()) {
+              const sidebarEl = findSidebarEl()
+              if (sidebarEl !== null) {
+                if (observedSidebar !== sidebarEl) {
+                  if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
+                  sidebarResizeObserver.observe(sidebarEl)
+                  observedSidebar = sidebarEl
+                }
+                const sRect = sidebarEl.getBoundingClientRect()
+                if (sRect.width > 0) {
+                  /* 首个 tab 左缘对齐主内容区顶边（越过卡片圆角），左撇脚落在 sRect.right + 8；
+                     wsButton 按左侧剩余空间动态放宽 max-width，靠右紧贴首个 tab。 */
+                  const tabAnchorLeft = Math.round(sRect.right + 16)
+                  const availWs = Math.max(80, tabAnchorLeft - menuLeft - 8)
+                  wsButton.style.maxWidth = availWs + 'px'
+                  const wsSpan = (wsButton.offsetWidth || 120) + 8
+                  const alignedLeft = tabAnchorLeft - wsSpan
+                  tabsStrip.style.left = Math.max(menuLeft, alignedLeft) + 'px'
+                  return true
+                }
+              }
+            }
+            wsButton.style.maxWidth = '140px'
             tabsStrip.style.left = 'calc(var(--dsh-windows-menu-start, 48px) + ' + offset + 'px)'
             return true
           }
@@ -1527,6 +1552,7 @@
             delete window.__dshCtbCycle
             delete window.__dshCtbCycleInfo
             tabsObserver.disconnect()
+            sidebarResizeObserver.disconnect()
             menuVarObserver.disconnect()
             tabsStripObserver.disconnect()
             barResizeObserver.disconnect()

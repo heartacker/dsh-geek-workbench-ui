@@ -264,6 +264,17 @@ netsh advfirewall firewall add rule name="DSH Desktop Phone" dir=in action=allow
 适配器断开（如 VPN 未连）时对应页签提示稍后自动恢复，联网即好，
 无需改任何配置。
 
+## 开发备注（热重载机制）
+
+运行时（dsh-client-modules）的插件 revision **只由入口 `client.js` 的 mtime/ctime/size 派生**，
+不对内容求哈希；chunk（如 `client.styles.js`）的 URL 是 `?rev=<entry版本>`，其 body 在
+Host 内存中首次 GET 后永久缓存。因此：
+
+> [!WARNING]
+> **只改 `client.styles.js` / `client.pinyin.js` 而不动 `client.js`，改动永远不会被加载**
+> （entry revision 不变 → chunk URL 不变 → Host 吐内存旧 body）。改完 chunk 必须同时
+> touch `client.js`。只改 `package.json` 也要等条目重启才生效。
+
 ## 代码结构
 
 ```

@@ -3,14 +3,10 @@
   factory() {
     /* 样式模块：标题栏 / tab 条 / 菜单 / 监控面板 全部 CSS（纯数据）。 */
     const CSS = [
-      'html[data-windows-titlebar] [class*="logoRow"] {',
-      '  height: var(--dsh-windows-titlebar-height) !important;',
-      '}',
       '.dsh-ctb-bar {',
       '  position: fixed; top: 0; right: 148px;',
       '  z-index: 1100;',
-      '  /* WCO 原生按钮固定 40px 顶对齐；带超过 40 时中心对齐按钮线，避免视觉偏下。 */',
-      '  height: min(var(--dsh-windows-titlebar-height), 40px);',
+      '  height: var(--dsh-windows-titlebar-height, 40px);',
       '  display: flex; align-items: center; gap: 2px;',
       '  font-family: var(--dsw-font-family);',
       '  -webkit-app-region: no-drag;',
@@ -59,7 +55,7 @@
       '}',
       '.dsh-ctb-wsbtn .dsh-ctb-wsbtn-caret { font-size: 10px; opacity: 0.7 }',
       '.dsh-ctb-tabs .dsh-ctb-wsbtn {',
-      '  border: 0; height: 28px; width: 120px; padding: 0 8px; margin-right: 4px;',
+      '  border: 0; height: calc(100% - 8px); width: auto; max-width: 140px; padding: 0 8px; margin-right: 4px;',
       '  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;',
       '  border-radius: 8px 8px 0 0; background: transparent;',
       '  color: var(--dsw-alias-label-secondary);',
@@ -175,7 +171,7 @@
       '.dsh-ctb-tab .dot.none, .dsh-ctb-tabmenu .item .dot.none { background: transparent; border: 0; box-sizing: border-box }',
       '@keyframes dsh-ctb-rotate { to { transform: rotate(360deg) } }',
       '.dsh-ctb-tablist {',
-      '  align-self: center; height: 28px; padding: 0 6px; border-radius: 6px;',
+      '  align-self: center; height: calc(100% - 8px); padding: 0 6px; border-radius: 6px;',
       '  position: relative; margin-left: auto;',
       '}',
       '.dsh-ctb-tablist:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
