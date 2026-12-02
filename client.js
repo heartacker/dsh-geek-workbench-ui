@@ -41,10 +41,12 @@
         const { CSS } = await require.async('./client.styles.js')
         const chatWidth = await require.async('./client.chatwidth.js')
         const quickSwitch = await require.async('./client.quickswitch.js')
+        const mobileShell = await require.async('./client.mobile.js')
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx)
         quickSwitch.init(ctx, PY)
+        mobileShell.init(ctx)
         ctx.effect(() => {
           const root = document.documentElement
           if (!root.hasAttribute('data-windows-titlebar')) return undefined
