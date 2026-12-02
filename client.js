@@ -96,6 +96,7 @@
              左栏走 ctx.layout.toggleSidebar；右栏走 ctx.sidebarRight.
              toggleExpanded()——与 Ctrl+Alt+B（sidebar.right.toggle）同一路径。
              图标内填充条亮度=栏可见性（暗=收起）。 */
+          const SHARE_WIFI_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.2 6.2a8.2 8.2 0 0 1 11.6 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M4.6 8.8a4.8 4.8 0 0 1 6.8 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1.1" fill="currentColor"/></svg>'
           const PANEL_LEFT_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.2"/><rect class="pfill" x="2.4" y="3.4" width="2.6" height="9.2" rx="0.8" fill="currentColor"/><line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.2"/></svg>'
           const PANEL_RIGHT_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.2"/><rect class="pfill" x="11" y="3.4" width="2.6" height="9.2" rx="0.8" fill="currentColor"/><line x1="10.5" y1="2.5" x2="10.5" y2="13.5" stroke="currentColor" stroke-width="1.2"/></svg>'
           const CHEVRON_SVG = '<svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M3.2 1.6 L6.8 5 L3.2 8.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -145,7 +146,13 @@
           const toggleMenu = () => {
             menu.hidden = !menu.hidden
             menuButton.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true')
-            if (!menu.hidden) syncWidthButton()
+            if (!menu.hidden) {
+              syncWidthButton()
+              const rect = menuButton.getBoundingClientRect()
+              const width = menu.getBoundingClientRect().width
+              menu.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px'
+              menu.style.top = Math.ceil(rect.bottom + 4) + 'px'
+            }
           }
           menuButton.addEventListener('click', toggleMenu)
 
@@ -443,7 +450,7 @@
              （手机直连同一宿主，无独立 web 子进程）。 */
           const shareButton = document.createElement('button')
           shareButton.type = 'button'
-          shareButton.textContent = '📶'
+          shareButton.innerHTML = SHARE_WIFI_SVG
           shareButton.title = '手机访问'
 
           const sharePanel = document.createElement('div')
