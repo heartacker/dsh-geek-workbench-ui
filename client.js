@@ -1092,8 +1092,8 @@
               const z = zoneOf(id)
               ;(z === 'running' ? runningQ : z === 'unread' ? unreadQ : readQ).push(id)
             }
-            /* ⋯ 打开未显示的会话 → 挪到所属区末尾。 */
-            if (currentTabId !== undefined && !lastShownIds.has(currentTabId)) {
+            /* ⋯ 打开未显示的会话 → 挪到所属区末尾（首帧未测量完时不误触）。 */
+            if (currentTabId !== undefined && lastShownIds.size > 0 && !lastShownIds.has(currentTabId)) {
               runningQ = runningQ.filter(id => id !== currentTabId)
               unreadQ = unreadQ.filter(id => id !== currentTabId)
               readQ = readQ.filter(id => id !== currentTabId)
@@ -1182,7 +1182,7 @@
               )
             }
             const layoutKey = keyParts.join('\x1e')
-            if (layoutKey !== lastLayoutKey) {
+            if (tabsStrip.clientWidth > 0 && layoutKey !== lastLayoutKey) {
               lastLayoutKey = layoutKey
               /* 当前在已读区时保底显示（阶段一就带上，绝不因裁剪消失）。 */
               const currentZone = currentTabId === undefined ? undefined : zoneOf(currentTabId)
@@ -1194,14 +1194,15 @@
               let labelLen = 6
               while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
               if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
-                const droppable = [...zoneUnread, ...zoneRun].filter(id => id !== currentTabId)
+                const droppable = [...zoneUnread.slice().reverse(), ...zoneRun.slice().reverse()]
+                  .filter(id => id !== currentTabId)
                 let lo = 0
                 let hi = droppable.length
                 while (lo < hi) {
-                  const mid = Math.ceil((lo + hi) / 2)
+                  const mid = Math.floor((lo + hi) / 2)
                   const drop = new Set(droppable.slice(0, mid))
-                  if (fitZones(1, zoneRun.filter(id => !drop.has(id)), zoneUnread.filter(id => !drop.has(id)), baseB)) lo = mid
-                  else hi = mid - 1
+                  if (fitZones(1, zoneRun.filter(id => !drop.has(id)), zoneUnread.filter(id => !drop.has(id)), baseB)) hi = mid
+                  else lo = mid + 1
                 }
                 const drop = new Set(droppable.slice(0, lo))
                 runIds = zoneRun.filter(id => !drop.has(id))
