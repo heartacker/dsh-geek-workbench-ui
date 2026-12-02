@@ -422,8 +422,11 @@
           const sections = [
             { label: '导航', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
+              { text: '对话轮次大纲（Ctrl+Shift+O）', run: () => { toggleOutlineDrawer() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', run: () => { openSnippetModal() } },
               { text: '跳到下一个待交互 / 未读（Alt+N）', run: () => { jumpNextAttention() } },
+              { text: '导出当前对话为 Markdown', run: () => { exportConversationMarkdown() } },
+              { text: '复制最后一条完整回答', run: () => { copyLastReply() } },
               { text: '回到对话', run: () => ctx.layout.selectPanel(null) },
               { text: '插件页', run: () => ctx.layout.selectPanel('plugins') },
               { text: '切换左侧栏', run: () => ctx.layout.toggleSidebar() },
@@ -1044,6 +1047,28 @@
             const target = pool[(idx + 1) % pool.length]
             if (target !== undefined) ctx.uiWorkspace.openSession(target)
           }
+          /* 工作区低饱和色标（按工作区名哈希，克制区分多项目）+ 任务运行计时器 */
+          const WS_PALETTE = ['#60a5fa', '#34d399', '#fbbf24', '#a78bfa', '#2dd4bf', '#f87171', '#818cf8', '#a3e635']
+          const wsColorOf = (title) => {
+            if (typeof title !== 'string' || title.length === 0) return undefined
+            let h = 0
+            for (let i = 0; i < title.length; i++) h = ((h << 5) - h + title.charCodeAt(i)) | 0
+            return WS_PALETTE[Math.abs(h) % WS_PALETTE.length]
+          }
+          const runStartAt = new Map()
+          const fmtElapsed = (ms) => {
+            const sec = Math.max(0, Math.floor(ms / 1000))
+            const m = Math.floor(sec / 60)
+            const s = sec % 60
+            return m > 0 ? String(m) + 'm' + String(s).padStart(2, '0') + 's' : String(s) + 's'
+          }
+          const showToast = (msg) => {
+            const el = document.createElement('div')
+            el.className = 'dsh-ctb-toast'
+            el.textContent = msg
+            document.body.appendChild(el)
+            setTimeout(() => { el.remove() }, 1800)
+          }
           /* 标签 DOM 复用池 + 布局指纹：避免高频状态推送重建节点（导致旋转动画归零抖动、点击丢失、反复重排卡顿）。 */
           const tabNodes = new Map()
           let lastLayoutKey = ''
@@ -1080,6 +1105,14 @@
             }
             entry.group.classList.toggle('is-kid', isKid)
             entry.group.classList.toggle('is-pinned', pinnedSet.has(id))
+            const wsColor = wsColorOf(wsTitle)
+            if (wsColor !== undefined) {
+              entry.group.style.setProperty('--dsh-ws-color', wsColor)
+              entry.group.setAttribute('data-ws-color', '')
+            } else {
+              entry.group.style.removeProperty('--dsh-ws-color')
+              entry.group.removeAttribute('data-ws-color')
+            }
             entry.tab.toggleAttribute('data-current', isCurrent)
             /* 重命名结束后恢复 label 节点 */
             if (entry.label.parentNode !== entry.tab) {
@@ -1104,9 +1137,12 @@
                 entry.icon.className = wantIcon
               }
             }
+            const runElapsed = (agg.running || agg.kidRunning) && runStartAt.has(id)
+              ? '（已运行 ' + fmtElapsed(Date.now() - runStartAt.get(id)) + '）'
+              : ''
             const nextTitle = (summary?.displayTitle ?? id)
               + (pinnedSet.has(id) ? ' · 已固定' : '')
-              + (agg.running ? ' · 运行中' : agg.kidRunning ? ' · 子代理运行中' : agg.unread ? ' · 已完成，未查看' : '')
+              + (agg.running ? ' · 运行中' + runElapsed : agg.kidRunning ? ' · 子代理运行中' + runElapsed : agg.unread ? ' · 已完成，未查看' : '')
               + (wsTitle !== undefined ? ' · ' + wsTitle : '')
               + ' · 双击重命名 / 右键菜单'
             if (entry.tab.title !== nextTitle) entry.tab.title = nextTitle
@@ -1433,7 +1469,16 @@
               }
             }
             prevCompletion = new Map()
+            const nowTs = Date.now()
             for (const id of list.ids) {
+              const isRun = status.get(id)?.running === true || list.byId[id]?.running === true
+              if (isRun) {
+                if (!runStartAt.has(id)) runStartAt.set(id, nowTs)
+              } else if (doneMains.includes(id) || doneKids.includes(id)) {
+                /* 保留给下面 notify 读耗时，读完清理 */
+              } else {
+                runStartAt.delete(id)
+              }
               if (pendingKindOf(id) !== undefined) prevCompletion.set(id, 'pending')
               else if (status.get(id)?.running === true) prevCompletion.set(id, 'running')
               else if (status.get(id)?.completionUnread === true) prevCompletion.set(id, 'unread')
@@ -1443,9 +1488,12 @@
               if (doneMains.length > 0 || doneKids.length > 0) playAlertTone('done')
               if (pendingMains.length > 0) playAlertTone('pending')
               for (const id of doneMains) {
-                notify('✅ 任务完成 · ' + (list.byId[id]?.displayTitle ?? '会话'), '点击打开会话查看结果', id)
+                const dur = runStartAt.has(id) ? '（耗时 ' + fmtElapsed(nowTs - runStartAt.get(id)) + '）' : ''
+                runStartAt.delete(id)
+                notify('✅ 任务完成 · ' + (list.byId[id]?.displayTitle ?? '会话') + dur, '点击打开会话查看结果', id)
               }
               if (doneKids.length > 0) {
+                for (const id of doneKids) runStartAt.delete(id)
                 const names = doneKids.map(id => {
                   const kid = list.byId[id]
                   const parent = kid?.parentId !== undefined ? list.byId[kid.parentId]?.displayTitle : undefined
@@ -1601,7 +1649,7 @@
               tag.className = 'mtag'
               tag.textContent = r.pending
                 ? (r.kind === 'approval' ? '等待批准' : r.kind === 'plan-review' ? '等待审阅' : '等待回答')
-                : r.running ? '运行中' : '待查看'
+                : r.running ? ('运行中' + (runStartAt.has(r.id) ? ' ' + fmtElapsed(Date.now() - runStartAt.get(r.id)) : '')) : '待查看'
               row.append(icon, name, tag)
               row.addEventListener('click', () => { closeMonitor(); ctx.uiWorkspace.openSession(r.id) })
               monitorPanel.appendChild(row)
@@ -1753,6 +1801,9 @@
             closeModal()
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             const commands = [
+              { title: '打开 / 收起对话轮次大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutlineDrawer() },
+              { title: '导出当前对话为 Markdown (.md)', hint: '导出', run: () => exportConversationMarkdown() },
+              { title: '复制最后一条完整回答', hint: '导出', run: () => copyLastReply() },
               { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', run: () => jumpNextAttention() },
               { title: '打开通知中心（监控 / 问答）', hint: '通知', run: () => toggleMonitor() },
               { title: '打开 Prompt 片段库', hint: 'Ctrl+Shift+K', run: () => openSnippetModal() },
@@ -1925,6 +1976,138 @@
             input.focus()
           }
 
+          /* ---- 可展开对话轮次大纲（Ctrl+Shift+O + 右侧悬浮把手）& 会话快照导出 ---- */
+          const collectConversationTurns = () => {
+            const scrollEl = document.querySelector('[data-conversation-scroll]')
+            if (scrollEl === null) return []
+            /* 兼容不同消息容器结构：优先按 data-message-role / data-turn / article，回退到直接子块 */
+            let blocks = [...scrollEl.querySelectorAll('[data-message-role], [data-turn-id], [data-role]')]
+            if (blocks.length === 0) {
+              const chatRoot = scrollEl.querySelector('[data-conversation-content]') ?? scrollEl
+              blocks = [...chatRoot.children].filter(el => !el.hasAttribute('data-composer-seat') && (el.textContent ?? '').trim().length > 0)
+            }
+            const turns = []
+            for (const el of blocks) {
+              if (el.closest('[data-composer-seat]') !== null) continue
+              const role = el.getAttribute('data-message-role') || el.getAttribute('data-role') || ''
+              const text = (el.innerText || el.textContent || '').trim()
+              if (text.length === 0) continue
+              const hasCode = el.querySelector('pre, code') !== null
+              turns.push({ el, role, text, hasCode })
+            }
+            return turns
+          }
+          const exportConversationMarkdown = () => {
+            const turns = collectConversationTurns()
+            if (turns.length === 0) { showToast('当前没有可导出的对话内容'); return }
+            const title = (document.title.replace(/\s*—\s*DeepSeek Harness$/, '').trim() || 'conversation')
+              .replace(/[\\/:*?"<>|]/g, '_')
+            const lines = ['# ' + title, '']
+            turns.forEach((t, idx) => {
+              const heading = t.role === 'user' ? '## 用户 #' + String(idx + 1)
+                : t.role === 'assistant' ? '## 助手 #' + String(idx + 1)
+                : '## 轮次 #' + String(idx + 1)
+              lines.push(heading, '', t.text, '')
+            })
+            const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = title + '.md'
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+            setTimeout(() => URL.revokeObjectURL(url), 1000)
+            showToast('已导出 ' + title + '.md')
+          }
+          const copyLastReply = async () => {
+            const turns = collectConversationTurns()
+            if (turns.length === 0) { showToast('当前没有可复制的回答'); return }
+            let target = [...turns].reverse().find(t => t.role === 'assistant')
+            if (target === undefined) target = turns[turns.length - 1]
+            try {
+              await navigator.clipboard.writeText(target.text)
+              showToast('已复制最后一条完整回答')
+            } catch {
+              showToast('复制失败：剪贴板不可用')
+            }
+          }
+
+          const outlineHandle = document.createElement('button')
+          outlineHandle.type = 'button'
+          outlineHandle.className = 'dsh-ctb-outline-tab'
+          outlineHandle.title = '展开对话轮次大纲（Ctrl+Shift+O）'
+          outlineHandle.innerHTML = '<span>目</span><span>录</span>'
+          const outlineDrawer = document.createElement('div')
+          outlineDrawer.className = 'dsh-ctb-outline-drawer'
+          outlineDrawer.hidden = true
+          let outlineCodeOnly = false
+          let outlineQuery = ''
+          const closeOutlineDrawer = () => { outlineDrawer.hidden = true }
+          const renderOutlineDrawer = () => {
+            if (outlineDrawer.hidden) return
+            const turns = collectConversationTurns()
+            const listEl = outlineDrawer.querySelector('.dsh-ctb-outline-list')
+            if (listEl === null) return
+            listEl.replaceChildren()
+            const filtered = turns.filter(t => {
+              if (outlineCodeOnly && !t.hasCode) return false
+              if (outlineQuery !== '' && !matchQuery(t.text, outlineQuery)) return false
+              return true
+            })
+            if (filtered.length === 0) {
+              const empty = document.createElement('div')
+              empty.className = 'mempty'
+              empty.style.cssText = 'font-size:12px;color:var(--dsw-alias-label-tertiary);text-align:center;padding:20px 8px;'
+              empty.textContent = turns.length === 0 ? '当前会话暂无轮次' : '无匹配轮次'
+              listEl.appendChild(empty)
+              return
+            }
+            filtered.forEach((t, idx) => {
+              const btn = document.createElement('button')
+              btn.type = 'button'
+              btn.className = 'dsh-ctb-outline-item'
+              const num = document.createElement('span')
+              num.className = 'dsh-ctb-outline-idx'
+              num.textContent = '#' + String(idx + 1)
+              const txt = document.createElement('span')
+              txt.className = 'dsh-ctb-outline-txt'
+              txt.textContent = t.text.replace(/\s+/g, ' ').slice(0, 80)
+              btn.append(num, txt)
+              if (t.hasCode) {
+                const badge = document.createElement('span')
+                badge.className = 'dsh-ctb-outline-code'
+                badge.textContent = '</>'
+                btn.appendChild(badge)
+              }
+              btn.addEventListener('click', () => {
+                t.el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                const prevOutline = t.el.style.outline
+                t.el.style.outline = '1.5px solid var(--dsw-alias-state-business-primary)'
+                setTimeout(() => { t.el.style.outline = prevOutline }, 1200)
+              })
+              listEl.appendChild(btn)
+            })
+          }
+          outlineDrawer.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话轮次大纲</span><button type="button" class="mclear" title="关闭">✕</button></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤轮次（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
+          outlineDrawer.querySelector('.mclear').addEventListener('click', closeOutlineDrawer)
+          const outlineInput = outlineDrawer.querySelector('input')
+          const outlineCodeBtn = outlineDrawer.querySelector('.code-btn')
+          outlineInput.addEventListener('input', () => { outlineQuery = outlineInput.value; renderOutlineDrawer() })
+          outlineCodeBtn.addEventListener('click', () => {
+            outlineCodeOnly = !outlineCodeOnly
+            outlineCodeBtn.toggleAttribute('data-on', outlineCodeOnly)
+            renderOutlineDrawer()
+          })
+          outlineDrawer.querySelector('.ref-btn').addEventListener('click', renderOutlineDrawer)
+          const toggleOutlineDrawer = () => {
+            outlineDrawer.hidden = !outlineDrawer.hidden
+            if (!outlineDrawer.hidden) { renderOutlineDrawer(); outlineInput.focus() }
+          }
+          outlineHandle.addEventListener('click', toggleOutlineDrawer)
+          document.body.appendChild(outlineHandle)
+          document.body.appendChild(outlineDrawer)
+
           bar.append(sidebarLeftButton, sidebarRightButton, shareButton, themeButton, menuButton, bellButton)
 
           /* 点外部 / Esc 关闭菜单。 */
@@ -1936,9 +2119,10 @@
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
             if (!tabCtxMenu.hidden && !tabCtxMenu.contains(event.target)) closeTabCtxMenu()
+            if (!outlineDrawer.hidden && !outlineDrawer.contains(event.target) && !outlineHandle.contains(event.target)) closeOutlineDrawer()
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); closeModal(); return }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); closeOutlineDrawer(); closeModal(); return }
             if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
               event.preventDefault()
               jumpNextAttention()
@@ -1948,6 +2132,9 @@
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
               event.preventDefault()
               openSnippetModal()
+            } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
+              event.preventDefault()
+              toggleOutlineDrawer()
             }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
@@ -2020,6 +2207,8 @@
             window.removeEventListener('resize', syncTabsRight)
             try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 已移除 */ }
             closeModal()
+            outlineHandle.remove()
+            outlineDrawer.remove()
             tabsStrip.removeEventListener('wheel', onTabsWheel)
             tabsStrip.remove()
             tabCtxMenu.remove()
