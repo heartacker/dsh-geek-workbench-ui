@@ -1,24 +1,38 @@
 /**
  * Client half of @heartacker/dsh-geek-workbench-ui — 标题栏工作台。
  *
- * 三件事：
- * 1. 高度：改写 <html> 内联的 --dsh-windows-titlebar-height（原版 preload 固定 40px），
- *    并把侧栏品牌行硬编码的 40px 重新绑回变量。
- * 2. 控件条：标题栏中央 [主题][高度][菜单]，fixed + no-drag，与 preload 标题菜单同规范。
+ * 职责：
+ * 1. 控件条：标题栏右侧 [左栏][右栏][手机访问][主题][菜单]，fixed + no-drag，
+ *    与 preload 标题菜单同规范。
+ * 2. 会话 Tab 条 + 工作区下拉 + 监控面板 + 通知闭环 + Ctrl+Tab 快速切换器 + 输入历史。
  * 3. 下拉菜单：导航（ctx.layout：selectPanel/toggleSidebar）+ 外观（ctx.theme：
- *    浅色/深色/跟随系统，与设置页外观行同一持久化通道）。
+ *    浅色/深色/跟随系统）+ 聊天宽度五档 + 通知开关。
  *
  * 扩展：在 sections 数组里加一项即可挂自己的动作。
- * 注意：渲染层没有官方的“启动外部进程”通道（window.dshDesktop 桥只有文件保存/拖拽/
- * 快捷键/更新等），要做需要 host 半侧的 Typert 远程服务（见 README）。
  */
 ;window.__ModuleLoader__.load({
   id: '@heartacker/dsh-geek-workbench-ui',
   factory(require) {
-    /** 标题栏高度（CSS px）。紧凑 32 ↔ 宽档 44；下限 28（带内控件 28px 高）。 */
-    const TITLEBAR_HEIGHT = '32px'
-    const ROOMY_HEIGHT = '44px'
-
+    /* 标题守卫：吞掉历史探针遗留 setInterval 的轮播写入（P0/5 …、V3-P…）。
+       幽灵闭包无句柄可 clearInterval，HMR 也回收不了——在 setter 层挡掉，
+       应用自身的会话标题写入不受影响。 */
+    try {
+      if (window.__dshCtbTitleGuard !== true) {
+        window.__dshCtbTitleGuard = true
+        const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'title')
+        if (desc !== undefined && typeof desc.set === 'function' && typeof desc.get === 'function') {
+          Object.defineProperty(document, 'title', {
+            configurable: true,
+            get() { return desc.get.call(document) },
+            set(value) {
+              if (typeof value === 'string' && /^(P|V3-P)\d+\/\d+ /.test(value)) return
+              desc.set.call(document, value)
+            },
+          })
+          desc.set.call(document, 'DeepSeek Harness')
+        }
+      }
+    } catch { /* 守卫失败不影响主体 */ }
     /* 模块装配：样式与聊天宽度拆为官方 chunk（client.styles.js / client.chatwidth.js），
        经 require.async 装载（文件名受 CLIENT_CHUNK 约束：扁平、包根、client.*.js）。 */
     return {
@@ -32,9 +46,11 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
         ctx.effect(() => {
           const root = document.documentElement
           if (!root.hasAttribute('data-windows-titlebar')) return undefined
-          /* 挂载时的原值（preload 注入，通常 40px）——卸载时恢复它。 */
-          const initialHeight = root.style.getPropertyValue('--dsh-windows-titlebar-height') || '40px'
-
+          /* 兜底清理历史版本残留的 < 40px 标题栏高度，避免与 Windows 40px WCO 按钮区产生底部缺口。 */
+          const curTbHeight = parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height'))
+          if (Number.isFinite(curTbHeight) && curTbHeight < 40) {
+            root.style.setProperty('--dsh-windows-titlebar-height', '40px')
+          }
           const element = document.createElement('style')
           element.setAttribute('data-plugin', '@heartacker/dsh-geek-workbench-ui')
           element.textContent = CSS
@@ -58,11 +74,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             const scheme = ctx.theme.getTheme().active.colorScheme
             ctx.theme.setTheme(scheme === 'dark' ? 'light' : 'dark')
           })
-
-          /* ---- 高度（已收进 ☰ 菜单「外观」节）---- */
-          const setHeight = (value) => {
-            root.style.setProperty('--dsh-windows-titlebar-height', value)
-          }
 
           /* ---- 聊天宽度（已收进 ☰ 菜单「宽度」节；dsh-chat-width 集成面）---- */
           const widthCheckItems = []
@@ -145,7 +156,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           wsButton.title = '当前工作区 · 点击切换本区会话'
           wsButton.setAttribute('aria-haspopup', 'menu')
           /* 固定宽 + 图标：区名长短绝不挤后面的标签（布局内联保底） */
-          wsButton.style.cssText = 'width:120px;height:28px;padding:0 8px;margin-right:4px;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;border-radius:8px 8px 0 0;background:transparent;font:inherit;font-size:12px;line-height:1;cursor:default;white-space:nowrap;-webkit-app-region:no-drag;'
+          wsButton.style.cssText = 'width:120px;height:28px;padding:0 8px;margin-right:4px;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;background:transparent;font:inherit;font-size:12px;line-height:1;cursor:default;white-space:nowrap;-webkit-app-region:no-drag;'
           const wsIcon = document.createElement('span')
           wsIcon.className = 'dsh-ctb-wsbtn-ic'
           wsIcon.style.cssText = 'flex:0 0 auto;display:inline-flex;'
@@ -186,11 +197,27 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               return { row: best, cur }
             } catch { return { row: null, cur: undefined } }
           }
+          /* 标题 = 当前会话名（探针幽灵被守卫吞掉后，应用只在切会话时写一次——
+             这里随 sessions.list 持续同步，格式与应用原生一致，避免互踩）。 */
+          const syncWinTitle = () => {
+            try {
+              const list = ctx.sessions.list.getSnapshot()
+              let cur
+              for (const id of list.ids) {
+                if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) { cur = id; break }
+              }
+              if (cur !== undefined && list.byId[cur]?.origin === 'subagent') cur = list.byId[cur].parentId ?? cur
+              const name = cur !== undefined ? (list.byId[cur]?.displayTitle ?? '') : ''
+              const want = (typeof name === 'string' && name.length > 0 ? name + ' — ' : '') + 'DeepSeek Harness'
+              if (document.title !== want) document.title = want
+            } catch { /* 忽略 */ }
+          }
           const updateWsButton = () => {
             const { row } = wsCurrentRow()
             wsName.textContent = typeof row?.title === 'string' && row.title.length > 0 ? row.title : '工作区'
             wsButton.title = (wsName.textContent ?? '') + ' · 点击切换本区会话'
             renderTabs() /* 区名宽窄变化 → 重排标签条 */
+            syncWinTitle() /* 当前会话变了 → 标题跟着变 */
           }
           const closeWsMenu = () => { wsMenu.hidden = true }
           /* 双列级联：左 = 工作区列表，右 = 选中区的会话；打开时双双勾选当前。 */
@@ -347,10 +374,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               { text: '浅色', theme: 'light' },
               { text: '深色', theme: 'dark' },
               { text: '跟随系统', theme: 'system' },
-              { text: '标题栏 32 ↔ 44px', run: () => {
-                const current = root.style.getPropertyValue('--dsh-windows-titlebar-height')
-                setHeight(current === TITLEBAR_HEIGHT ? ROOMY_HEIGHT : TITLEBAR_HEIGHT)
-              } },
             ] },
             { label: '宽度', items: [
               { text: '默认', width: 'default' },
@@ -440,8 +463,10 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           const shareUrl = sharePanel.querySelector('.url')
           const shareOpen = sharePanel.querySelector('.open')
           const shareStop = sharePanel.querySelector('.stop')
-          const closeShare = () => { sharePanel.hidden = true }
+          let shareReqSeq = 0
+          const closeShare = () => { shareReqSeq++; sharePanel.hidden = true }
           const loadShare = async (network) => {
+            const seq = ++shareReqSeq
             for (const tab of shareNets.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.network === network)
             shareTitle.textContent = '手机访问'
             shareStatus.textContent = '正在生成访问地址…'
@@ -450,22 +475,34 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             shareOpen.disabled = true
             shareStop.disabled = true
             try {
-              const response = await fetch('/titlebar-tools/web-server?network=' + network, { cache: 'no-store' })
+              const encoded = encodeURIComponent(network)
+              const response = await fetch('/titlebar-tools/web-server?network=' + encoded, { cache: 'no-store' })
+              if (seq !== shareReqSeq) return
+              if (!response.ok) {
+                let errMsg = 'HTTP ' + String(response.status)
+                try { const errData = await response.json(); if (errData?.error !== undefined) errMsg = errData.error } catch { /* 非 JSON 错误体 */ }
+                throw new Error(errMsg)
+              }
               const data = await response.json()
-              if (!response.ok || data.error !== undefined) throw new Error(data.error ?? 'HTTP ' + String(response.status))
+              if (seq !== shareReqSeq) return
+              if (data.error !== undefined) throw new Error(data.error)
               shareTitle.textContent = '手机访问 · ' + data.label + '（' + data.ip + '）'
               shareStatus.textContent = '手机扫码打开 · 与桌面同一宿主；认证一次后 30 天内可直接访问 http://' + data.ip + ':' + String(data.port)
               shareUrl.textContent = data.url
-              shareQr.src = '/titlebar-tools/web-server?network=' + network + '&format=qr'
+              shareQr.src = '/titlebar-tools/web-server?network=' + encoded + '&format=qr'
               shareOpen.disabled = false
               shareStop.disabled = false
               shareOpen.onclick = () => window.open(data.url, '_blank', 'noopener')
               shareStop.onclick = () => { closeShare() }
             } catch (error) {
+              if (seq !== shareReqSeq) return
               shareStatus.textContent = '生成失败：' + String(error?.message ?? error)
+              shareStop.disabled = false
+              shareStop.onclick = () => { closeShare() }
             }
           }
           const showShare = async () => {
+            const seq = ++shareReqSeq
             sharePanel.hidden = false
             shareTitle.textContent = '手机访问'
             shareStatus.textContent = '正在获取网络清单…'
@@ -476,8 +513,15 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             shareNets.replaceChildren()
             try {
               const response = await fetch('/titlebar-tools/web-server', { cache: 'no-store' })
+              if (seq !== shareReqSeq) return
+              if (!response.ok) {
+                let errMsg = 'HTTP ' + String(response.status)
+                try { const errData = await response.json(); if (errData?.error !== undefined) errMsg = errData.error } catch { /* 非 JSON 错误体 */ }
+                throw new Error(errMsg)
+              }
               const data = await response.json()
-              if (!response.ok || data.error !== undefined) throw new Error(data.error ?? 'HTTP ' + String(response.status))
+              if (seq !== shareReqSeq) return
+              if (data.error !== undefined) throw new Error(data.error)
               const networks = Array.isArray(data.networks) ? data.networks : []
               if (networks.length === 0) throw new Error('~/.dsh/titlebar-tools-web.json 未配置 networks')
               shareNets.hidden = networks.length <= 1
@@ -491,7 +535,10 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               }
               await loadShare(networks[0].network)
             } catch (error) {
+              if (seq !== shareReqSeq) return
               shareStatus.textContent = '获取网络清单失败：' + String(error?.message ?? error)
+              shareStop.disabled = false
+              shareStop.onclick = () => { closeShare() }
             }
           }
           shareButton.addEventListener('click', () => { closeMenu(); void showShare() })
@@ -503,6 +550,38 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
              retainedBy.mainView > 0 的那一行。 */
           const tabsStrip = document.createElement('div')
           tabsStrip.className = 'dsh-ctb-tabs'
+          /* 清理旧版残留的自管 style 块；样式已统一收敛到 client.styles.js。 */
+          try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 无旧节点 */ }
+          /* 标签外撇脚皮肤：运行时解析 bg-base 生成固定 9x9 SVG 写入 CSS 变量。 */
+          const tabFootSvg = () => {
+            try {
+              const scheme = ctx.theme.getTheme().active.colorScheme
+              const probe = document.createElement('span')
+              probe.style.display = 'none'
+              probe.style.color = 'var(--dsw-alias-bg-base)'
+              document.body.appendChild(probe)
+              const raw = getComputedStyle(probe).color
+              probe.remove()
+              const fill = raw || 'transparent'
+              const stroke = scheme === 'dark' ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)'
+              const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 9 9">' +
+                '<path d="M9 0L9 9L0 9Q8.5 9 8.5 0Z" fill="' + fill + '"/>' +
+                '<path d="M0 8.5Q8.5 8.5 8.5 0" fill="none" stroke="' + stroke + '" stroke-width="1"/>' +
+                '</svg>'
+              return {
+                foot: 'url("data:image/svg+xml;utf8,' + encodeURIComponent(svg) + '")',
+                stroke,
+              }
+            } catch { return { foot: 'none', stroke: 'transparent' } }
+          }
+          const syncTabSkin = () => {
+            try {
+              const { foot, stroke } = tabFootSvg()
+              root.style.setProperty('--dsh-ctb-tab-foot', foot)
+              root.style.setProperty('--dsh-ctb-tab-border', stroke)
+            } catch { /* 忽略 */ }
+          }
+          syncTabSkin()
           const tabsListButton = document.createElement('button')
           tabsListButton.type = 'button'
           tabsListButton.className = 'dsh-ctb-tablist'
@@ -1073,8 +1152,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             tabsListButton.title = '会话（共 ' + String(mains.length) + ' 个'
               + (dropped > 0 ? '，已折叠 ' + String(dropped) + ' 个' : '') + '，点击下拉切换）'
             /* 折叠数徽章：常显角标（99+ 封顶），tooltip 保留完整数。 */
-            if (dropped > 0) tabsListButton.dataset.folded = dropped > 99 ? '99+' : String(dropped)
-            else delete tabsListButton.dataset.folded
             /* ② 通知分层：主 agent 完成/待交互 → 可点击跳转；子代理 → 被动聚合提示。
                待交互（approval/plan-review/question）单独弹窗提醒用户去选。 */
             const pendingKindOf = (id) => {
@@ -1111,18 +1188,17 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             const doneMains = []
             const doneKids = []
             const pendingMains = []
+            const appHidden = document.visibilityState !== 'visible' || document.hasFocus() === false
             for (const id of list.ids) {
-              if (id === currentId) continue
               const summary = list.byId[id]
               if (summary === undefined) continue
               const prev = prevCompletion.get(id)
               const nowUnread = status.get(id)?.completionUnread === true
               if (summary.origin === 'subagent') {
-                if (nowUnread && prev === 'running') doneKids.push(id)
+                if (id !== currentId && nowUnread && prev === 'running') doneKids.push(id)
               } else {
-                if (nowUnread && prev === 'running') doneMains.push(id)
+                if (id !== currentId && nowUnread && prev === 'running') doneMains.push(id)
                 if (pendingKindOf(id) !== undefined) {
-                  const appHidden = document.visibilityState !== 'visible' || document.hasFocus() === false
                   if (!notifiedPending.has(id) && (id !== currentId || appHidden)) {
                     notifiedPending.add(id)
                     pendingMains.push(id)
@@ -1240,6 +1316,7 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           } catch { /* workspaces 服务不可用：跳过订阅 */ }
           const stopTabsList = ctx.sessions.list.subscribe(renderTabs)
           const stopWsSync = ctx.sessions.list.subscribe(updateWsButton)
+          const stopTitleSync = ctx.uiSession.sessionStatus.subscribe(syncWinTitle)
           const stopTabsStatus = ctx.uiSession.sessionStatus.subscribe(renderTabs)
           renderTabs()
 
@@ -1260,14 +1337,19 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             return true
           }
           let tabsRetry
+          let tabsRetryStop
           if (!placeTabs()) {
             tabsRetry = setInterval(() => { if (placeTabs()) { clearInterval(tabsRetry); tabsRetry = undefined } }, 400)
-            setTimeout(() => { if (tabsRetry !== undefined) { clearInterval(tabsRetry); tabsRetry = undefined } }, 8000)
+            tabsRetryStop = setTimeout(() => { if (tabsRetry !== undefined) { clearInterval(tabsRetry); tabsRetry = undefined }; tabsRetryStop = undefined }, 8000)
           }
           /* 官方菜单随侧边栏开合移动（位置变、尺寸不变，ResizeObserver 捕捉不到）：
              监听 frame 折叠属性 + html 内联变量，短促多次重定位兜住动画。 */
+          const burstTimers = new Set()
           const placeTabsBurst = () => {
-            for (const delay of [0, 150, 350]) setTimeout(placeTabs, delay)
+            for (const delay of [0, 150, 350]) {
+              const t = setTimeout(() => { burstTimers.delete(t); placeTabs() }, delay)
+              burstTimers.add(t)
+            }
           }
           const menuVarObserver = new MutationObserver(placeTabsBurst)
           menuVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
@@ -1321,28 +1403,45 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           let stopWidthSync
           try { stopWidthSync = window.__dshChatWidth?.subscribe(syncWidthButton) } catch (_error) { /* chat-width 未挂载 */ }
           const stopThemeSync = ctx.on('theme/change', syncThemeButton)
+          const stopTabSkinSync = ctx.on('theme/change', syncTabSkin)
           syncThemeButton()
           syncWidthButton()
           updateWsButton()
-          setHeight(TITLEBAR_HEIGHT)
-
+          const winTitleTimers = [
+            setTimeout(syncWinTitle, 1200), /* 水合竞态兜底：列表晚到也能刷对 */
+            setTimeout(syncWinTitle, 3000),
+          ]
+          try { clearInterval(window.__dshCtbProbeTimer) } catch { /* 探针已撤 */ }
+          try { clearInterval(window.__oldProbeTimer) } catch { /* 探针已撤 */ }
           return () => {
             if (typeof stopThemeSync === 'function') stopThemeSync()
+            if (typeof stopTabSkinSync === 'function') stopTabSkinSync()
             if (typeof stopWidthSync === 'function') stopWidthSync()
             layoutObserver.disconnect()
             if (typeof stopTabsList === 'function') stopTabsList()
             if (typeof stopWsSync === 'function') stopWsSync()
+            if (typeof stopTitleSync === 'function') stopTitleSync()
             if (typeof stopTabsWorkspaces === 'function') stopTabsWorkspaces()
             document.removeEventListener('visibilitychange', renderTabs)
             window.removeEventListener('blur', renderTabs)
             window.removeEventListener('focus', renderTabs)
             if (typeof stopTabsStatus === 'function') stopTabsStatus()
             if (tabsRetry !== undefined) clearInterval(tabsRetry)
+            if (tabsRetryStop !== undefined) clearTimeout(tabsRetryStop)
+            for (const t of burstTimers) clearTimeout(t)
+            burstTimers.clear()
+            for (const t of winTitleTimers) clearTimeout(t)
+            delete root.dataset.ctbScheme
+            root.style.removeProperty('--dsh-ctb-tab-foot')
+            root.style.removeProperty('--dsh-ctb-tab-border')
+            delete window.__dshCtbCycle
+            delete window.__dshCtbCycleInfo
             tabsObserver.disconnect()
             menuVarObserver.disconnect()
             tabsStripObserver.disconnect()
             barResizeObserver.disconnect()
             window.removeEventListener('resize', syncTabsRight)
+            try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 已移除 */ }
             tabsStrip.remove()
             tabMenu.remove()
             childMenu.remove()
@@ -1354,7 +1453,6 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             sharePanel.remove()
             monitorPanel.remove()
             element.remove()
-            root.style.setProperty('--dsh-windows-titlebar-height', initialHeight)
           }
         }, 'titlebar-tools: caption band + controls + menu')
 

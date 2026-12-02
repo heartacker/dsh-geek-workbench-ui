@@ -7,6 +7,7 @@
 
 ### 变更
 
+- **移除标题栏 32 ↔ 44px 高度切换**（回归原生 40px，功能已删）；
 - **手机访问改为同宿主直连**：📶 / 🌼 不再拉起独立的 `dsh --profile web`
   子进程（避免与桌面宿主抢会话单写者锁），改为对桌面宿主自身签发带
   token 的 URL（`connection.authenticatedUrl`）。配套：profile 固定

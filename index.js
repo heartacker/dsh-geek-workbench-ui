@@ -81,7 +81,14 @@ function whenListening(server) {
     const cleanup = () => { clearTimeout(timer); server.off('listening', ok); server.off('error', fail) }
     const ok = () => { cleanup(); resolve(true) }
     const fail = () => { cleanup(); resolve(false) }
-    const timer = setTimeout(() => { cleanup(); resolve(false) }, 2000)
+    const timer = setTimeout(() => {
+      cleanup()
+      for (const [k, s] of forwarders) {
+        if (s === server) { forwarders.delete(k); break }
+      }
+      try { server.close() } catch { /* 忽略 */ }
+      resolve(false)
+    }, 2000)
     server.once('listening', ok)
     server.once('error', fail)
   })
@@ -133,8 +140,12 @@ export function apply(ctx) {
         sendJson(200, { networks: Object.entries(loadNetworks()).map(([key, net]) => ({ network: key, label: net.label, ip: net.ip, port: net.port })) })
         return
       }
-      const net = loadNetworks()[network]
-      if (net === undefined) { sendJson(400, { error: '未知网络 ' + network }); return }
+      const nets = loadNetworks()
+      if (!Object.prototype.hasOwnProperty.call(nets, network) || nets[network] === undefined) {
+        sendJson(400, { error: '未知网络 ' + network })
+        return
+      }
+      const net = nets[network]
       if (query.get('action') === 'stop') { sendJson(200, { stopped: true }); return }
       const server = ensureForwarder(net.ip, net.port, targetPort)
       if (!await whenListening(server)) {
@@ -143,13 +154,18 @@ export function apply(ctx) {
       }
       const url = ctx.connection.authenticatedUrl('http://' + net.ip + ':' + String(net.port))
       if (query.get('format') === 'qr') {
-        const qr = qrcode(0, 'M')
-        qr.addData(url)
-        qr.make()
-        res.statusCode = 200
-        res.setHeader('content-type', 'image/svg+xml; charset=utf-8')
-        res.setHeader('cache-control', 'no-store')
-        res.end(qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true }))
+        try {
+          const qr = qrcode(0, 'M')
+          qr.addData(url)
+          qr.make()
+          const svg = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+          res.statusCode = 200
+          res.setHeader('content-type', 'image/svg+xml; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.end(svg)
+        } catch (error) {
+          sendJson(500, { error: '生成二维码失败：' + String(error?.message ?? error) })
+        }
         return
       }
       sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, url })

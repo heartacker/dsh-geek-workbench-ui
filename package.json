@@ -26,6 +26,7 @@
     "./client": "./client.js",
     "./client.styles": "./client.styles.js",
     "./client.chatwidth": "./client.chatwidth.js",
+    "./client.pinyin": "./client.pinyin.js",
     "./qrcode-vendor": "./qrcode-vendor.cjs"
   },
   "files": [

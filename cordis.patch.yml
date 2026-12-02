@@ -1,7 +1,6 @@
-# The titlebar-tools bundle: caption band height, a right-aligned control
-# cluster, session tabs with subagent trees, and phone access. The Client
-# half owns the title band UI; the Host half serves web-server routes for
-# phone-access QR codes and web-instance lifecycle.
+# The titlebar-tools bundle: a right-aligned control cluster, session tabs
+# with subagent trees, and phone access. The Client half owns the title band
+# UI; the Host half serves web-server routes for phone-access QR codes.
 - insert:
     - id: titlebar-tools
       name: '@heartacker/dsh-geek-workbench-ui'
