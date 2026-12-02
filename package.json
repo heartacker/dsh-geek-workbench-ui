@@ -35,6 +35,7 @@
     "client.chatwidth.js",
     "qrcode-vendor.cjs",
     "cordis.patch.yml",
+    "docs",
     "README.md",
     "LICENSE",
     "client.pinyin.js",
