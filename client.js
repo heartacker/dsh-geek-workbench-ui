@@ -249,9 +249,11 @@
               if (wsRowKey(row) === wsMenuFocus) { focusRow = row; break }
             }
             if (focusRow === null) focusRow = curRow !== null ? curRow : (rows.length > 0 ? rows[0] : null)
-            /* 左列：工作区（✓ 当前区，高亮 = 右列正在展示的区） */
-            const cols = document.createElement('div')
-            cols.style.cssText = 'display:flex;gap:4px;'
+            /* 左列：工作区（✓ 当前区，高亮 = 右列正在展示的区）。
+               两列必须直接挂在 wsMenu 上（它自身就是 display:flex + gap），
+               不能再包一层 flex 容器：包装层的自动最小宽会把 nowrap 的长会话名
+               整根传导成 min-content ≈ max-content，flex-shrink 压不下去，
+               右列连同滚动条会一起溢出菜单右边界（实测溢出约 457px）。 */
             const left = document.createElement('div')
             left.className = 'wcol-l'
             left.style.cssText = 'flex:0 0 172px;max-height:52vh;overflow-y:auto;border-right:0.5px solid var(--dsw-alias-border-l3);padding-right:4px;margin-right:-2px;'
@@ -280,7 +282,7 @@
               })
               left.appendChild(item)
             }
-            cols.appendChild(left)
+            wsMenu.appendChild(left)
             /* 右列：选中区的会话 */
             const right = document.createElement('div')
             right.className = 'wcol-r'
@@ -322,8 +324,7 @@
               empty.textContent = '（本区暂无会话）'
               right.appendChild(empty)
             }
-            cols.appendChild(right)
-            wsMenu.appendChild(cols)
+            wsMenu.appendChild(right)
             /* 锚定在按钮正下方 */
             const rect = wsButton.getBoundingClientRect()
             wsMenu.style.left = String(Math.max(8, Math.min(rect.left, window.innerWidth - 500))) + 'px'
