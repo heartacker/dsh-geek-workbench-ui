@@ -140,34 +140,36 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   }
 }
 
-/* ── 3. 网络解析策略（注入配置，不触碰真实文件） ────────────────────── */
+/* ── 3. 网络解析策略（注入网卡与配置，不触碰真实文件） ──────────────── */
 {
-  const lanNow = currentIpv4s()
-  const resolved = resolveNetworks({
+  const fakeIfaces = {
+    Loopback: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    Mihomo: [{ address: '198.18.0.1', family: 'IPv4', internal: false }],
+    APIPA: [{ address: '169.254.1.2', family: 'IPv4', internal: false }],
+    '本地连接 2': [{ address: '172.16.17.39', family: 'IPv4', internal: false }],
+    OrayBoxVpnEnt: [{ address: '172.16.2.155', family: 'IPv4', internal: false }],
+    WLAN: [{ address: '10.168.1.227', family: 'IPv4', internal: false }],
+  }
+  /* 无配置：有多少可用网卡就显示多少（排除回环/APIPA/TUN fake-ip），物理局域网排第一。 */
+  const auto = resolveNetworks({}, fakeIfaces)
+  assert.deepEqual(Object.keys(auto), ['WLAN', '本地连接 2', 'OrayBoxVpnEnt'])
+  assert.equal(auto.WLAN.ip, '10.168.1.227')
+  assert.equal(auto.WLAN.port, 3080)
+  assert.equal(auto['本地连接 2'].ip, '172.16.17.39')
+  assert.equal(auto.OrayBoxVpnEnt.ip, '172.16.2.155')
+
+  /* 有配置：仅作匹配网卡的 label/port 覆盖，未配置的网卡仍自动保留；不存在的网卡不硬显示。 */
+  const withOverrides = resolveNetworks({
     networks: {
-      lan: { label: 'WiFi', ip: '203.0.113.7', port: 3080 },
-      pgy: { label: '蒲公英', ip: '172.16.99.99', port: 3081 },
-      broken: { label: '坏条目', port: 'not-a-port' },
+      lan: { label: 'WiFi', ifname: 'WLAN', port: 3080 },
+      offline: { label: '已断开', ifname: 'Disconnected', port: 3082 },
     },
-  })
-  /* lan：配置 IP 已不在本机 → 解析为当前某个地址（或无可用地址）。 */
-  assert.notEqual(resolved.lan.ip, '203.0.113.7', '过期 IP 不应被采用')
-  if (resolved.lan.ip !== undefined) {
-    assert.ok(lanNow.some(info => info.address === resolved.lan.ip), '解析结果必须是本机当前地址')
-    assert.equal(resolved.lan.port, 3080)
-  }
-  /* pgy：VPN 类 → 解析结果要么缺失要么是本机当前 172.16/12 地址。 */
-  if (resolved.pgy.ip !== undefined) {
-    assert.ok(lanNow.some(info => info.address === resolved.pgy.ip), '解析结果必须是本机当前地址')
-  }
-  /* 端口非法的条目被跳过。 */
-  assert.equal(resolved.broken, undefined)
-  /* 注入配置时不得写回真实文件。 */
-  const again = resolveNetworks({
-    networks: { lan: { label: 'WiFi', ip: '203.0.113.7', port: 3080 } },
-  })
-  assert.notEqual(again.lan.ip, '203.0.113.7')
-  console.log('ok  resolveNetworks (注入配置)')
+  }, fakeIfaces)
+  assert.deepEqual(Object.keys(withOverrides), ['lan', '本地连接 2', 'OrayBoxVpnEnt'])
+  assert.equal(withOverrides.lan.label, 'WiFi')
+  assert.equal(withOverrides.lan.ip, '10.168.1.227')
+  assert.equal(withOverrides.offline, undefined)
+  console.log('ok  resolveNetworks (全量网卡枚举 + 配置覆盖)')
 }
 
 console.log('全部通过')

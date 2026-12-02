@@ -115,7 +115,7 @@
       '  -webkit-app-region: no-drag;',
       '}',
       '.dsh-ctb-share[hidden] { display: none }',
-      '.dsh-ctb-share .nets { display: flex; gap: 6px; justify-content: center; margin-bottom: 10px }',
+      '.dsh-ctb-share .nets { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 10px }',
       '.dsh-ctb-share .nets[hidden] { display: none }',
       '.dsh-ctb-share .nets button {',
       '  height: 24px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l3);',

@@ -25,7 +25,7 @@
  *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）；
  *   - action=stop 为兼容旧客户端保留：同宿主模式下无独立服务可停，直接返回。
  */
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
@@ -59,28 +59,29 @@ function inCidr(ip, baseLong, prefixBits) {
   return ((ipLong & mask) >>> 0) === ((baseLong & mask) >>> 0)
 }
 
-/** VPN 私网（蒲公英等常用 172.16/12）。 */
-const VPN_BASE = ipv4ToLong('172.16.0.0')
-/** LAN 探测要排除的地址段：VPN 私网、链路本地、CGNAT、TUN fake-ip（Mihomo 等）。 */
-const LAN_EXCLUDED_RANGES = [
-  [VPN_BASE, 12],
+/** 不可直连的地址段：链路本地（APIPA）、TUN fake-ip（Mihomo/Clash 等）。 */
+const UNREACHABLE_RANGES = [
   [ipv4ToLong('169.254.0.0'), 16],
-  [ipv4ToLong('100.64.0.0'), 10],
   [ipv4ToLong('198.18.0.0'), 15],
 ]
+/** 常见物理局域网（优先排在前面作为默认首项）：排除 VPN 172.16/12 与 CGNAT 100.64/10。 */
+const SECONDARY_RANGES = [
+  [ipv4ToLong('172.16.0.0'), 12],
+  [ipv4ToLong('100.64.0.0'), 10],
+]
 
-function isVpnRangeIp(ip) {
-  return inCidr(ip, VPN_BASE, 12)
+function isUsableIp(ip) {
+  return !UNREACHABLE_RANGES.some(([base, bits]) => inCidr(ip, base, bits))
 }
 
-function isLanCandidateIp(ip) {
-  return !LAN_EXCLUDED_RANGES.some(([base, bits]) => inCidr(ip, base, bits))
+function isPrimaryLanIp(ip) {
+  return isUsableIp(ip) && !SECONDARY_RANGES.some(([base, bits]) => inCidr(ip, base, bits))
 }
 
 /** 当前全部非内部 IPv4 地址（含适配器名，保持 networkInterfaces 的枚举顺序）。 */
-export function currentIpv4s() {
+export function currentIpv4s(ifaces) {
   const out = []
-  for (const [ifname, infos] of Object.entries(networkInterfaces())) {
+  for (const [ifname, infos] of Object.entries(ifaces ?? networkInterfaces())) {
     for (const info of infos ?? []) {
       if (info.family !== 'IPv4' || info.internal) continue
       out.push({ ifname, address: info.address })
@@ -89,125 +90,60 @@ export function currentIpv4s() {
   return out
 }
 
-/** LAN 类探测：第一个非内部、非 VPN/链路本地/CGNAT/TUN 的 IPv4。 */
-export function detectLanIp() {
-  for (const info of currentIpv4s()) {
-    if (isLanCandidateIp(info.address)) return info.address
-  }
-  return undefined
-}
-
-/** VPN 类探测：第一个 172.16/12 地址；preferIp 给定时优先同 /24 子网。 */
-export function detectVpnIp(preferIp) {
-  const candidates = currentIpv4s().filter(info => isVpnRangeIp(info.address))
-  if (candidates.length === 0) return undefined
-  if (preferIp !== undefined) {
-    const subnet = preferIp.split('.').slice(0, 3).join('.')
-    const preferred = candidates.find(info => info.address.split('.').slice(0, 3).join('.') === subnet)
-    if (preferred !== undefined) return preferred.address
-  }
-  return candidates[0].address
-}
-
-/* ───────────────────── 网络清单：读取 + 自动解析 + 写回 ───────────────────── */
+/* ───────────────────── 网络清单：按本机实时网卡全量枚举 ───────────────────── */
 
 function readState() {
   try {
     return JSON.parse(readFileSync(STATE_FILE, 'utf8'))
   } catch {
-    return undefined /* 无配置文件或损坏 → 自动探测 */
+    return undefined /* 无配置文件或损坏 → 纯自动枚举 */
   }
-}
-
-function isVpnEntry(key, net) {
-  const text = String(key) + ' ' + String(net.label ?? '')
-  if (/pgy|vpn|蒲公英/i.test(text)) return true
-  return typeof net.ip === 'string' && net.ip.length > 0 && isVpnRangeIp(net.ip)
 }
 
 /**
- * 解析网络清单：每项 { label, port, ip, ifname }。ip 按三级策略自动解析，
- * 全部失败时为 undefined（面板提示稍后重试，不再要求手工改配置）。
- * @param state - 仅供测试注入的配置对象；省略时读取 STATE_FILE，
- *   且仅在该来源下把解析结果写回文件。
+ * 解析网络清单：按本机当前所有可用 IPv4 网卡实时枚举，有多少显示多少；
+ * 仅排除回环、链路本地（169.254/16）和 TUN fake-ip（198.18/15）。
+ * 配置文件（~/.dsh/titlebar-tools-web.json）若存在，仅作为匹配网卡的
+ * label / port 覆盖项，不再限制或硬编码特定网络。
+ * @param state - 仅供测试注入的配置对象；省略时读取 STATE_FILE。
+ * @param ifaces - 仅供测试注入的网卡列表（同 os.networkInterfaces() 格式）。
  */
-export function resolveNetworks(state) {
-  const fromDisk = state === undefined
+export function resolveNetworks(state, ifaces) {
   const loaded = state ?? readState()
   const configured = loaded !== undefined && loaded.networks !== null && typeof loaded.networks === 'object'
     ? loaded.networks
-    : undefined
-  const source = configured !== undefined
-    ? configured
-    : (detectLanIp() !== undefined ? { lan: { label: 'WiFi', port: DEFAULT_LAN_PORT } } : {})
-  const addresses = currentIpv4s()
+    : {}
+  const defaultPort = Number.isInteger(loaded?.port) && loaded.port > 0 && loaded.port <= 65535
+    ? loaded.port
+    : DEFAULT_LAN_PORT
+  const usable = currentIpv4s(ifaces).filter(info => isUsableIp(info.address))
+  /* 物理局域网（WiFi/以太网等）排在前面，虚拟/VPN 网卡紧随其后。 */
+  usable.sort((a, b) => Number(isPrimaryLanIp(b.address)) - Number(isPrimaryLanIp(a.address)))
+  const configEntries = Object.entries(configured).filter(([, net]) => net !== null && typeof net === 'object')
+  const usedConfigKeys = new Set()
   const resolved = {}
-  for (const [key, net] of Object.entries(source)) {
-    if (net === null || typeof net !== 'object') continue
-    const port = net.port
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) continue
-    const entry = { label: typeof net.label === 'string' && net.label.length > 0 ? net.label : key, port }
-    let ip
-    let ifname = typeof net.ifname === 'string' && net.ifname.length > 0 ? net.ifname : undefined
-    /* ① 适配器名跟踪：换 IP 不换适配器时直接命中。 */
-    if (ifname !== undefined) {
-      const hit = addresses.find(info => info.ifname === ifname)
-      if (hit !== undefined) ip = hit.address
+  for (const info of usable) {
+    /* 优先按 ifname 匹配用户自定义 label/port，其次按 ip 匹配。 */
+    let matched = configEntries.find(([k, net]) => !usedConfigKeys.has(k) && net.ifname === info.ifname)
+    if (matched === undefined) {
+      matched = configEntries.find(([k, net]) => !usedConfigKeys.has(k) && net.ip === info.address)
     }
-    /* ② 配置里的 ip 仍在本机：直接采用并记下适配器名。 */
-    if (ip === undefined && typeof net.ip === 'string' && net.ip.length > 0) {
-      const hit = addresses.find(info => info.address === net.ip)
-      if (hit !== undefined) {
-        ip = hit.address
-        ifname ??= hit.ifname
-      }
+    let key = info.ifname
+    let label = info.ifname
+    let port = defaultPort
+    if (matched !== undefined) {
+      const [cfgKey, net] = matched
+      usedConfigKeys.add(cfgKey)
+      key = cfgKey
+      if (typeof net.label === 'string' && net.label.length > 0) label = net.label
+      if (Number.isInteger(net.port) && net.port > 0 && net.port <= 65535) port = net.port
     }
-    /* ③ 类别探测：按条目类别挑当前地址（VPN 优先同子网）。 */
-    if (ip === undefined) {
-      const detected = isVpnEntry(key, net)
-        ? detectVpnIp(typeof net.ip === 'string' && net.ip.length > 0 ? net.ip : undefined)
-        : detectLanIp()
-      if (detected !== undefined) {
-        ip = detected
-        ifname = addresses.find(info => info.address === detected)?.ifname
-      }
+    if (Object.prototype.hasOwnProperty.call(resolved, key)) {
+      key = info.ifname + '@' + info.address
     }
-    entry.ip = ip
-    entry.ifname = ifname
-    resolved[key] = entry
+    resolved[key] = { label, port, ip: info.address, ifname: info.ifname }
   }
-  if (fromDisk && configured !== undefined) persistResolved(loaded, configured, resolved)
   return resolved
-}
-
-/** 把解析出的 ip/ifname 写回配置（仅在变化时），文件始终反映真实现状。 */
-function persistResolved(state, configured, resolved) {
-  try {
-    let changed = false
-    const networks = {}
-    for (const [key, net] of Object.entries(configured)) {
-      const entry = resolved[key]
-      if (entry === undefined || net === null || typeof net !== 'object') {
-        networks[key] = net
-        continue
-      }
-      const next = { ...net }
-      if (entry.ip !== undefined && next.ip !== entry.ip) {
-        next.ip = entry.ip
-        changed = true
-      }
-      if (entry.ifname !== undefined && next.ifname !== entry.ifname) {
-        next.ifname = entry.ifname
-        changed = true
-      }
-      networks[key] = next
-    }
-    if (!changed) return
-    const document = { ...state, networks }
-    const tmp = STATE_FILE + '.tmp'
-    writeFileSync(tmp, JSON.stringify(document, null, 2) + '\n', 'utf8')
-    renameSync(tmp, STATE_FILE)
-  } catch { /* 写回失败不影响本次解析 */ }
 }
 
 /* ─────────────── 用户态 HTTP 反向代理（替代 netsh portproxy） ─────────────── */
