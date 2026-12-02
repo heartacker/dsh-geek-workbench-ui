@@ -1,5 +1,5 @@
 ;window.__ModuleLoader__.load({
-  id: '@heartacker/dsh-geek-workbench-ui/client.styles.js',
+  id: 'dsh-geek-workbench-ui/client.styles.js',
   factory() {
     /* 样式模块：标题栏 / tab 条 / 菜单 / 监控面板 全部 CSS（纯数据）。 */
     const CSS = [

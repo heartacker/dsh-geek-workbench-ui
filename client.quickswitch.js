@@ -1,5 +1,5 @@
 ;window.__ModuleLoader__.load({
-  id: '@heartacker/dsh-geek-workbench-ui/client.quickswitch.js',
+  id: 'dsh-geek-workbench-ui/client.quickswitch.js',
   factory() {
     /* ============ Ctrl+Tab 快速切换器（浏览器式） ============
        按住 Ctrl 敲 Tab：弹出会话列表（三区序 + 状态图标 + 工作区

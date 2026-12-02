@@ -1,5 +1,5 @@
 /**
- * Client half of @heartacker/dsh-geek-workbench-ui — 标题栏工作台。
+ * Client half of dsh-geek-workbench-ui — 标题栏工作台。
  *
  * 职责：
  * 1. 控件条：标题栏右侧 [左栏][右栏][手机访问][主题][菜单]，fixed + no-drag，
@@ -11,7 +11,7 @@
  * 扩展：在 sections 数组里加一项即可挂自己的动作。
  */
 ;window.__ModuleLoader__.load({
-  id: '@heartacker/dsh-geek-workbench-ui',
+  id: 'dsh-geek-workbench-ui',
   factory(require) {
     /* 标题守卫：吞掉历史探针遗留 setInterval 的轮播写入（P0/5 …、V3-P…）。
        幽灵闭包无句柄可 clearInterval，HMR 也回收不了——在 setter 层挡掉，
@@ -54,7 +54,7 @@
             root.style.setProperty('--dsh-windows-titlebar-height', '40px')
           }
           const element = document.createElement('style')
-          element.setAttribute('data-plugin', '@heartacker/dsh-geek-workbench-ui')
+          element.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
           element.textContent = CSS
           document.head.appendChild(element)
 

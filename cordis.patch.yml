@@ -3,4 +3,4 @@
 # UI; the Host half serves web-server routes for phone-access QR codes.
 - insert:
     - id: titlebar-tools
-      name: '@heartacker/dsh-geek-workbench-ui'
+      name: 'dsh-geek-workbench-ui'

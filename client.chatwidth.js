@@ -1,5 +1,5 @@
 ;window.__ModuleLoader__.load({
-  id: '@heartacker/dsh-geek-workbench-ui/client.chatwidth.js',
+  id: 'dsh-geek-workbench-ui/client.chatwidth.js',
   factory(require) {
     /* 聊天宽度模块（吸收自 @local/dsh-chat-width）：模式表 + API + 官方槽位组件。 */
     const React = require('react')
@@ -326,7 +326,7 @@
         }
         ctx.effect(() => {
           cwStyleElement = document.createElement('style')
-          cwStyleElement.setAttribute('data-plugin', '@heartacker/dsh-geek-workbench-ui:chat-width')
+          cwStyleElement.setAttribute('data-plugin', 'dsh-geek-workbench-ui:chat-width')
           cwApplyStyles()
           document.head.appendChild(cwStyleElement)
           return () => {

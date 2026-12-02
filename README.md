@@ -1,12 +1,9 @@
-# @heartacker/dsh-geek-workbench-ui — DSH 极客 UI 工作台
+# dsh-geek-workbench-ui — DSH 极客 UI 工作台
 
-[![DSH 插件](https://img.shields.io/badge/DSH-插件-6f42c1)](https://github.com/heartacker/dsh-geek-workbench-ui)
-[![平台](https://img.shields.io/badge/平台-Windows-0078D6?logo=windows)](https://github.com/heartacker/dsh-geek-workbench-ui)
-[![npm](https://img.shields.io/npm/v/@heartacker/dsh-geek-workbench-ui?logo=npm)](https://www.npmjs.com/package/@heartacker/dsh-geek-workbench-ui)
-[![downloads](https://img.shields.io/npm/dt/@heartacker/dsh-geek-workbench-ui)](https://www.npmjs.com/package/@heartacker/dsh-geek-workbench-ui)
-[![stars](https://img.shields.io/github/stars/heartacker/dsh-geek-workbench-ui?logo=github)](https://github.com/heartacker/dsh-geek-workbench-ui/stargazers)
-[![last commit](https://img.shields.io/github/last-commit/heartacker/dsh-geek-workbench-ui)](https://github.com/heartacker/dsh-geek-workbench-ui/commits)
-[![license](https://img.shields.io/npm/l/@heartacker/dsh-geek-workbench-ui)](./LICENSE)
+[![npm version](https://img.shields.io/npm/v/dsh-geek-workbench-ui?logo=npm)](https://www.npmjs.com/package/dsh-geek-workbench-ui)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![CI](https://github.com/heartacker/dsh-geek-workbench-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/heartacker/dsh-geek-workbench-ui/actions/workflows/ci.yml)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6f42c1)](https://github.com/heartacker/dsh-geek-workbench-ui)
 
 DeepSeek Harness **桌面版（Windows）**的极客 UI 工作台：标题栏、会话 Tab 条、
 聊天宽度、侧栏细节、手机访问二维码。客户端半（client.js）负责全部界面定制，
@@ -178,31 +175,29 @@ flowchart TD
 
 需要 Windows 桌面版 DSH（标题栏定制依赖 Windows caption overlay）。
 
+### CLI 一键安装
+
+```bash
+dsh plugin --profile web add dsh-geek-workbench-ui
+```
+
+### 复制给 AI 安装
+
 > [!TIP]
 > **懒人一键装**：把下面代码块整段复制、粘贴给你的 DSH AI 助手，它会帮你装好 👇
 
 ```text
-为我的 DeepSeek Harness（Windows 桌面版）安装插件 @heartacker/dsh-geek-workbench-ui ——
+为我的 DeepSeek Harness（Windows 桌面版）安装插件 dsh-geek-workbench-ui ——
 极客 UI 工作台：标题栏、会话 Tab 条、聊天宽度、侧栏细节、手机访问二维码。
 GitHub 仓库：https://github.com/heartacker/dsh-geek-workbench-ui
-npm 包：@heartacker/dsh-geek-workbench-ui
-请执行：install_bundle @heartacker/dsh-geek-workbench-ui
+npm 包：dsh-geek-workbench-ui
+请执行：dsh plugin --profile web add dsh-geek-workbench-ui（或 install_bundle dsh-geek-workbench-ui）
 ```
 
-**方式一：GitHub 直装**（让 agent 执行，或用 plugin_manager）：
+### 其他方式
 
-```
-install_bundle  github:heartacker/dsh-geek-workbench-ui
-```
-
-无构建步骤：`client.js` 即源码即产物，git 安装即用。
-
-**方式二：本地路径**（clone 后）：
-
-```
-git clone https://github.com/heartacker/dsh-geek-workbench-ui.git
-install_bundle  <clone 的路径>
-```
+- **GitHub 直装**：`install_bundle github:heartacker/dsh-geek-workbench-ui`（无构建步骤，`client.js` 即源码即产物）
+- **本地路径**：`git clone https://github.com/heartacker/dsh-geek-workbench-ui.git` 后执行 `install_bundle <clone 的路径>`
 
 ## 建议搭配：ask_user_question timed 模式
 
@@ -261,12 +256,16 @@ netsh advfirewall firewall add rule name="DSH Desktop Phone" dir=in action=allow
 ## 代码结构
 
 ```
-index.js             宿主半：web-server 路由、用户态 TCP 转发与二维码生成
-client.js            客户端入口：inject 声明 + async apply 装配（控件条/Tab/工作区/通知/监控/输入历史/快速切换器）
-client.styles.js     样式模块：全部 CSS 字符串（纯数据）
-client.chatwidth.js  聊天宽度模块：模式表 + API + 官方槽位组件（自包含）
-client.pinyin.js     拼音数据模块：Ctrl+Tab 快速切换器全拼/首字母匹配
-qrcode-vendor.cjs    本地 vendor 的 qrcode-generator（MIT）
+index.js                    宿主半：web-server 路由、用户态 TCP 转发与二维码生成
+client.js                   客户端入口：inject 声明 + async apply 装配（控件条/Tab/工作区/通知/监控/输入历史/快速切换器）
+client.styles.js            样式模块：全部 CSS 字符串（纯数据）
+client.chatwidth.js         聊天宽度模块：模式表 + API + 官方槽位组件（自包含）
+client.quickswitch.js       Ctrl+Tab 快速切换器模块：面板 UI、键盘导航与实时过滤
+client.pinyin.js            拼音数据模块：Ctrl+Tab 快速切换器全拼/首字母匹配
+qrcode-vendor.cjs           本地 vendor 的 qrcode-generator（MIT）
+icon.svg                    插件图标
+locale/{en,zh}.json         中英文国际化文案
+.github/workflows/ci.yml    GitHub Actions 语法检查工作流
 ```
 
 模块经官方 chunk 通道装载（`await require.async('./client.xxx.js')`），
