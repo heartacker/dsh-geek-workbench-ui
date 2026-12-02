@@ -360,8 +360,18 @@
 
           const checkItems = []
           const notifyCheckItems = []
+          const wsColorCheckItems = []
           let notifyEnabled = true
           try { notifyEnabled = localStorage.getItem('dsh-ctb-notify') !== 'off' } catch { /* 忽略 */ }
+          let wsColorEnabled = true
+          try { wsColorEnabled = localStorage.getItem('dsh-ctb-wscolor') !== 'off' } catch { /* 忽略 */ }
+          const toggleWsColor = () => {
+            wsColorEnabled = !wsColorEnabled
+            try { localStorage.setItem('dsh-ctb-wscolor', wsColorEnabled ? 'on' : 'off') } catch { /* 忽略 */ }
+            syncMenuChecks()
+            lastLayoutKey = ''
+            renderTabs()
+          }
           /* 提示音三档：'pending'（仅待交互）/ 'all'（待交互+完成）/ 'off'（静音） */
           let soundMode = 'pending'
           try {
@@ -416,6 +426,10 @@
               if (notifyEnabled) item.setAttribute('data-on', '')
               else item.removeAttribute('data-on')
             }
+            for (const item of wsColorCheckItems) {
+              if (wsColorEnabled) item.setAttribute('data-on', '')
+              else item.removeAttribute('data-on')
+            }
           }
 
           /** 菜单分区定义：加自己的动作就在这里加一项。 */
@@ -453,6 +467,7 @@
               { text: '浅色', theme: 'light' },
               { text: '深色', theme: 'dark' },
               { text: '跟随系统', theme: 'system' },
+              { text: '标签工作区色标', wsColor: true },
             ] },
             { label: '宽度', items: [
               { text: '默认', width: 'default' },
@@ -494,6 +509,9 @@
                   syncWidthButton()
                   closeMenu()
                 })
+              } else if (item.wsColor === true) {
+                wsColorCheckItems.push(row)
+                row.addEventListener('click', () => { toggleWsColor(); closeMenu() })
               } else if (item.notify === true) {
                 notifyCheckItems.push(row)
                 row.addEventListener('click', () => {
@@ -1105,7 +1123,7 @@
             }
             entry.group.classList.toggle('is-kid', isKid)
             entry.group.classList.toggle('is-pinned', pinnedSet.has(id))
-            const wsColor = wsColorOf(wsTitle)
+            const wsColor = wsColorEnabled ? wsColorOf(wsTitle) : undefined
             if (wsColor !== undefined) {
               entry.group.style.setProperty('--dsh-ws-color', wsColor)
               entry.group.setAttribute('data-ws-color', '')
@@ -1818,6 +1836,7 @@
               } },
               { title: '手机访问二维码', hint: '网络', run: () => { void showShare() } },
               { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', run: () => cycleSoundMode() },
+              { title: '标签工作区色标（当前：' + (wsColorEnabled ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
               { title: '聊天宽度：默认', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
               { title: '聊天宽度：1080', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1080'); syncWidthButton() } },
               { title: '聊天宽度：1200', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1200'); syncWidthButton() } },
