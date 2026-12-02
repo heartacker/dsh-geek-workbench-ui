@@ -220,14 +220,17 @@ npm 包：dsh-geek-workbench-ui
 
 ## 手机访问网络配置
 
-手机直连桌面宿主自身，需要两处配套（各一次，均无管理员要求）：
+手机直连桌面宿主自身，只需一处配套（一次，无管理员要求）：
 
 1. **固定宿主端口**：profile `cordis.patch.yml` 覆盖 `webserver` 行
-   （`host: 127.0.0.1`、`port: 3080`，桌面版默认是随机端口）；
-2. **放行 Host 头**：同一文件覆盖 `connection` 行 `trustedHosts`，
-   列入手机拨打的每个 `ip:port`（浏览器信任墙只认回环、监听 IP 或该清单）。
+   （`host: 127.0.0.1`、`port: 3080`，桌面版默认是随机端口）。
 
-端口转发由插件内建（用户态 TCP 监听，随宿主启停），不需要 netsh。
+`trustedHosts` 不再是必需项：转发器会把手机拨打的 `Host`/`Origin` 头
+规范为回环授权（仅当它等于本转发器自己的地址，外来域名照原样交给宿主
+信任墙拒绝），WiFi/VPN IP 怎么变都无需维护 profile。旧配置里的
+`trustedHosts` 条目保留作兜底也无妨。
+
+端口转发由插件内建（用户态 HTTP 反向代理，随宿主启停），不需要 netsh。
 若 Windows 防火墙拦截了手机入站（表现为手机打不开、电脑端正常），
 才需要一次管理员放行：
 
@@ -236,32 +239,41 @@ netsh advfirewall firewall add rule name="DSH Desktop Phone" dir=in action=allow
 ```
 
 网络清单从 `~/.dsh/titlebar-tools-web.json` 的 `networks` 键读取，
-每项 `{ "label": "显示名", "ip": "192.168.1.100", "port": 3080 }`：
-每个键都是面板里的一个切换页签（键名任意，不限于 lan/pgy）。未配置时自动探测
-局域网 IPv4（排除 VPN / 链路本地段）作为 `lan`；VPN 网络无法可靠探测，
-需要时手工写入。示例：
+每项 `{ "label": "显示名", "port": 3080, "ip": "…", "ifname": "…" }`：
+每个键都是面板里的一个切换页签（键名任意，不限于 lan/pgy）。
+**IP 全自动解析，网络变化后零维护**，解析顺序：
+
+1. `ifname` 指定适配器的当前地址（换 IP 不换适配器时直接命中，最稳）；
+2. 配置里的 `ip` 仍在本机（此时记下它的适配器名，供下次跟踪）；
+3. 按条目类别探测当前地址——key/label 含 `pgy`/`vpn`/`蒲公英` 或历史
+   `ip` 落在 172.16/12 的视为 VPN 类（优先同 /24 子网），其余视为 LAN 类
+   （排除 VPN / 链路本地 / CGNAT / TUN fake-ip 段）。
+
+解析结果会把 `ip`/`ifname` 自动写回配置文件，文件始终反映真实现状，
+也可手工预填。未配置文件时自动探测 LAN 作为 `lan`。示例：
 
 ```json
 {
   "networks": {
-    "lan": { "label": "WiFi", "ip": "192.168.1.100", "port": 3080 },
-    "pgy": { "label": "蒲公英", "ip": "172.16.10.10", "port": 3081 }
+    "lan": { "label": "WiFi", "ifname": "WLAN", "ip": "192.168.1.100", "port": 3080 },
+    "pgy": { "label": "蒲公英", "ifname": "OrayBoxVpnEnt", "ip": "172.16.10.10", "port": 3081 }
   }
 }
 ```
 
-面板打开时宿主半会自检转发监听：本机 IP 已变化时给出更新
-`titlebar-tools-web.json` 的提示而不是超时等待。
+适配器断开（如 VPN 未连）时对应页签提示稍后自动恢复，联网即好，
+无需改任何配置。
 
 ## 代码结构
 
 ```
-index.js                    宿主半：web-server 路由、用户态 TCP 转发与二维码生成
+index.js                    宿主半：web-server 路由、网络自动解析、用户态 HTTP 反向代理与二维码生成
 client.js                   客户端入口：inject 声明 + async apply 装配（控件条/Tab/工作区/通知/监控/输入历史/快速切换器）
 client.styles.js            样式模块：全部 CSS 字符串（纯数据）
 client.chatwidth.js         聊天宽度模块：模式表 + API + 官方槽位组件（自包含）
 client.quickswitch.js       Ctrl+Tab 快速切换器模块：面板 UI、键盘导航与实时过滤
 client.pinyin.js            拼音数据模块：Ctrl+Tab 快速切换器全拼/首字母匹配
+test/forwarder.mjs          转发器/解析策略独立测试（node 直接运行，npm test 一并执行）
 qrcode-vendor.cjs           本地 vendor 的 qrcode-generator（MIT）
 icon.svg                    插件图标
 locale/{en,zh}.json         中英文国际化文案
@@ -278,8 +290,9 @@ locale/{en,zh}.json         中英文国际化文案
   窄窗口（<700px）控件条与 Tab 条自动隐藏。
 - 宿主半改动（index.js）不热更：改完 touch profile 的 `cordis.patch.yml`
   触发 Loader 重载；client.js 热更约 0.5-1s。
-- 手机访问依赖 `trustedHosts` 配置与内建转发监听：WiFi IP 变化后需同步更新
-  `titlebar-tools-web.json`（或改用 mDNS 主机名等稳定地址）；面板打开时会自检并提示。
+- 手机访问的地址由适配器跟踪 + 类别探测自动维护（结果写回
+  `titlebar-tools-web.json`）；适配器整体更名/更换时才需要手工改一次
+  `ifname`（或删掉该字段走自动探测）。
 
 ## 版本
 

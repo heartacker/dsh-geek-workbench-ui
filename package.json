@@ -52,7 +52,8 @@
   ],
   "scripts": {
     "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.chatwidth.js && node --check client.quickswitch.js",
-    "test": "npm run check"
+    "test:forwarder": "node test/forwarder.mjs",
+    "test": "npm run check && npm run test:forwarder"
   },
   "dsh": {
     "bundle": {

@@ -3,6 +3,29 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+
+- **手机访问 IP 全自动解析，网络变化零维护**：网络清单
+  `~/.dsh/titlebar-tools-web.json` 每项的 `ip` 变为提示值，新增 `ifname`
+  （适配器名）跟踪，解析顺序：① 适配器当前地址（换 IP 不换适配器直接命中）；
+  ② 配置 `ip` 仍在本机；③ 按条目类别探测（key/label 含 pgy/vpn/蒲公英或
+  历史 `ip` 落在 172.16/12 → VPN 类，优先同 /24 子网；其余 → LAN 类，
+  排除 VPN / 链路本地 / CGNAT / TUN fake-ip 段）。解析结果自动写回配置
+  文件；适配器断开时页签提示稍后自动恢复，不再要求手工改配置。
+- **内建转发由裸 TCP 管道升级为 HTTP 反向代理**：把手机拨打的
+  `Host`/`Origin` 头（仅当等于本转发器自己的地址）规范为回环授权，
+  connection 的 Host 栅栏与 cookie audience 均以 Host 为准，两侧一致即
+  天然可信——profile 的 `trustedHosts` 不再需要随 IP 变化维护。外来
+  Host/Origin 原样透传交给宿主栅栏拒绝（403），防 DNS rebinding 语义
+  不变；WebSocket 等升级请求改写请求头后按原始字节双向转接。
+
+### 新增
+
+- `test/forwarder.mjs`：转发器（GET / POST 大 body 流式 / WebSocket
+  升级 / 外来 Host 透传）与网络解析策略的独立测试，`npm test` 一并执行。
+
 ## [1.0.1] - 2026-12-02
 
 ### 变更

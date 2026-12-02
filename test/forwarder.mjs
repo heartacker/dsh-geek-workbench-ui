@@ -1,0 +1,173 @@
+/**
+ * titlebar-tools 转发器与网络解析的独立测试（无测试框架，node 直接运行）：
+ *   node test/forwarder.mjs
+ * 覆盖：
+ *   - rewriteAuthorityHeaders：等于本转发器地址的 Host/Origin 改写为回环，
+ *     其他值原样透传（不洗白 DNS rebinding）；
+ *   - createForwarderServer：GET/POST（含大 body 流式）经转发器改写后到达
+ *     上游；WebSocket 升级请求头同样被改写，升级后按原始字节转接；
+ *   - resolveNetworks：注入配置对象时的三级解析策略（不触碰真实配置文件）。
+ */
+import assert from 'node:assert/strict'
+import { createServer, request as httpRequest } from 'node:http'
+import { connect as tcpConnect } from 'node:net'
+import { createForwarderServer, currentIpv4s, resolveNetworks, rewriteAuthorityHeaders } from '../index.js'
+
+const listen = (server, host, port) => new Promise((resolve, reject) => {
+  server.once('error', reject)
+  server.listen(port, host, () => resolve())
+})
+
+const roundTrip = (port, path, headers, method, body) => new Promise((resolve, reject) => {
+  const req = httpRequest({ host: '127.0.0.1', port, path, method, headers }, res => {
+    let data = ''
+    res.on('data', chunk => { data += chunk })
+    res.on('end', () => resolve({ status: res.statusCode, body: data }))
+  })
+  req.on('error', reject)
+  if (body !== undefined) req.end(body)
+  else req.end()
+})
+
+/* ── 1. 纯函数：Host/Origin 规范化 ─────────────────────────────────── */
+{
+  const rewritten = rewriteAuthorityHeaders(
+    { host: '10.0.0.1:9000', origin: 'http://10.0.0.1:9000', cookie: 'x=1', connection: 'keep-alive' },
+    '10.0.0.1:9000',
+    '127.0.0.1:3080',
+  )
+  assert.equal(rewritten.host, '127.0.0.1:3080')
+  assert.equal(rewritten.origin, 'http://127.0.0.1:3080')
+  assert.equal(rewritten.cookie, 'x=1')
+  assert.equal(rewritten.connection, 'keep-alive', '升级路径依赖的 connection 头必须保留')
+  const kept = rewriteAuthorityHeaders(
+    { host: 'evil.example', origin: 'http://evil.example' },
+    '10.0.0.1:9000',
+    '127.0.0.1:3080',
+  )
+  assert.equal(kept.host, 'evil.example', '外来 Host 不得被改写')
+  assert.equal(kept.origin, 'http://evil.example', '外来 Origin 不得被改写')
+  console.log('ok  rewriteAuthorityHeaders')
+}
+
+/* ── 2. 端到端：反向代理 + WebSocket 升级 ──────────────────────────── */
+{
+  const upstream = createServer((req, res) => {
+    let bodyLength = 0
+    req.on('data', chunk => { bodyLength += chunk.length })
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({
+        host: req.headers.host,
+        origin: req.headers.origin,
+        method: req.method,
+        path: req.url,
+        bodyLength,
+      }))
+    })
+  })
+  upstream.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    socket.write('host=' + String(req.headers.host) + '\n')
+    socket.pipe(socket)
+  })
+  await listen(upstream, '127.0.0.1', 0)
+  const upstreamPort = upstream.address().port
+
+  const forwarder = createForwarderServer(upstreamPort)
+  await listen(forwarder, '127.0.0.1', 0)
+  const forwarderPort = forwarder.address().port
+  const dialed = '127.0.0.1:' + String(forwarderPort)
+  const upstreamAuthority = '127.0.0.1:' + String(upstreamPort)
+
+  try {
+    /* GET：Host/Origin 均等于转发器地址 → 上游收到回环授权。 */
+    const get = JSON.parse((await roundTrip(forwarderPort, '/ping?x=1', { host: dialed, origin: 'http://' + dialed }, 'GET')).body)
+    assert.equal(get.host, upstreamAuthority)
+    assert.equal(get.origin, 'http://' + upstreamAuthority)
+    assert.equal(get.method, 'GET')
+    assert.equal(get.path, '/ping?x=1')
+
+    /* POST 大 body：流式转发不截断。 */
+    const payload = 'x'.repeat(300000)
+    const post = JSON.parse((await roundTrip(forwarderPort, '/submit', { host: dialed, origin: 'http://' + dialed, 'content-length': String(payload.length) }, 'POST', payload)).body)
+    assert.equal(post.method, 'POST')
+    assert.equal(post.bodyLength, payload.length)
+    assert.equal(post.host, upstreamAuthority)
+
+    /* 外来 Host 原样透传（真实宿主里会被 Host 栅栏拒绝）。 */
+    const evil = JSON.parse((await roundTrip(forwarderPort, '/evil', { host: 'evil.example' }, 'GET')).body)
+    assert.equal(evil.host, 'evil.example')
+
+    /* WebSocket 升级：请求头被改写，升级后原始字节双向转接。 */
+    const wsResult = await new Promise((resolve, reject) => {
+      const socket = tcpConnect({ host: '127.0.0.1', port: forwarderPort }, () => {
+        socket.write(
+          'GET /ws HTTP/1.1\r\n' +
+          'Host: ' + dialed + '\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+          '\r\n',
+        )
+      })
+      let data = ''
+      socket.on('data', chunk => {
+        data += chunk
+        if (data.includes('host=') && data.includes('echo-back')) {
+          socket.destroy()
+          resolve(data)
+        }
+      })
+      socket.on('error', reject)
+      /* 收到 101 后回发一段原始帧，验证双向转接。 */
+      const earlyEcho = setInterval(() => {
+        if (data.includes('101 Switching Protocols')) {
+          socket.write('echo-back')
+          clearInterval(earlyEcho)
+        }
+      }, 10)
+      setTimeout(() => { clearInterval(earlyEcho); socket.destroy(); reject(new Error('websocket 测试超时: ' + JSON.stringify(data))) }, 5000)
+    })
+    assert.match(wsResult, /HTTP\/1\.1 101 Switching Protocols/)
+    assert.ok(wsResult.includes('host=' + upstreamAuthority), '升级请求的 Host 应被改写为回环授权')
+    assert.ok(wsResult.includes('echo-back'), '升级后应双向转接原始字节')
+    console.log('ok  createForwarderServer (GET/POST/upgrade)')
+  } finally {
+    forwarder.close()
+    upstream.close()
+    await new Promise(resolve => { forwarder.on('close', resolve); upstream.on('close', resolve) })
+  }
+}
+
+/* ── 3. 网络解析策略（注入配置，不触碰真实文件） ────────────────────── */
+{
+  const lanNow = currentIpv4s()
+  const resolved = resolveNetworks({
+    networks: {
+      lan: { label: 'WiFi', ip: '203.0.113.7', port: 3080 },
+      pgy: { label: '蒲公英', ip: '172.16.99.99', port: 3081 },
+      broken: { label: '坏条目', port: 'not-a-port' },
+    },
+  })
+  /* lan：配置 IP 已不在本机 → 解析为当前某个地址（或无可用地址）。 */
+  assert.notEqual(resolved.lan.ip, '203.0.113.7', '过期 IP 不应被采用')
+  if (resolved.lan.ip !== undefined) {
+    assert.ok(lanNow.some(info => info.address === resolved.lan.ip), '解析结果必须是本机当前地址')
+    assert.equal(resolved.lan.port, 3080)
+  }
+  /* pgy：VPN 类 → 解析结果要么缺失要么是本机当前 172.16/12 地址。 */
+  if (resolved.pgy.ip !== undefined) {
+    assert.ok(lanNow.some(info => info.address === resolved.pgy.ip), '解析结果必须是本机当前地址')
+  }
+  /* 端口非法的条目被跳过。 */
+  assert.equal(resolved.broken, undefined)
+  /* 注入配置时不得写回真实文件。 */
+  const again = resolveNetworks({
+    networks: { lan: { label: 'WiFi', ip: '203.0.113.7', port: 3080 } },
+  })
+  assert.notEqual(again.lan.ip, '203.0.113.7')
+  console.log('ok  resolveNetworks (注入配置)')
+}
+
+console.log('全部通过')
