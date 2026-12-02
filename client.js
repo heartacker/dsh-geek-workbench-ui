@@ -144,12 +144,21 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
           wsButton.className = 'dsh-ctb-wsbtn'
           wsButton.title = '当前工作区 · 点击切换本区会话'
           wsButton.setAttribute('aria-haspopup', 'menu')
+          /* 固定宽 + 图标：区名长短绝不挤后面的标签（布局内联保底） */
+          wsButton.style.cssText = 'width:120px;height:28px;padding:0 8px;margin-right:4px;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;border-radius:8px 8px 0 0;background:transparent;font:inherit;font-size:12px;line-height:1;cursor:default;white-space:nowrap;-webkit-app-region:no-drag;'
+          const wsIcon = document.createElement('span')
+          wsIcon.className = 'dsh-ctb-wsbtn-ic'
+          wsIcon.style.cssText = 'flex:0 0 auto;display:inline-flex;'
+          wsIcon.innerHTML = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><rect x="1" y="1" width="6" height="6" rx="1.5" fill="currentColor" opacity="0.45"/><rect x="9" y="1" width="6" height="6" rx="1.5" fill="currentColor" opacity="0.45"/><rect x="1" y="9" width="6" height="6" rx="1.5" fill="currentColor" opacity="0.45"/><rect x="9" y="9" width="6" height="6" rx="1.5" fill="currentColor"/></svg>'
+          wsButton.appendChild(wsIcon)
           const wsName = document.createElement('span')
           wsName.className = 'dsh-ctb-wsname'
+          wsName.style.cssText = 'flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:left;'
           wsName.textContent = '工作区'
           wsButton.appendChild(wsName)
           const wsCaret = document.createElement('span')
           wsCaret.className = 'dsh-ctb-wsbtn-caret'
+          wsCaret.style.cssText = 'flex:0 0 auto;font-size:10px;opacity:0.7;'
           wsCaret.textContent = '▾'
           wsButton.appendChild(wsCaret)
           const wsMenu = document.createElement('div')
@@ -184,20 +193,73 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
             renderTabs() /* 区名宽窄变化 → 重排标签条 */
           }
           const closeWsMenu = () => { wsMenu.hidden = true }
+          /* 双列级联：左 = 工作区列表，右 = 选中区的会话；打开时双双勾选当前。 */
+          let wsMenuFocus = null
+          const wsRowKey = (row) => (row === null || row === undefined)
+            ? null
+            : String(row.id ?? row.path ?? row.title ?? '')
           const renderWsMenu = () => {
             wsMenu.replaceChildren()
-            const { row, cur } = wsCurrentRow()
-            const label = document.createElement('div')
-            label.className = 'label'
-            label.textContent = '会话 · ' + (typeof row?.title === 'string' && row.title.length > 0 ? row.title : '当前工作区')
-            wsMenu.appendChild(label)
+            const { row: curRow, cur } = wsCurrentRow()
             const list = ctx.sessions.list.getSnapshot()
             const status = ctx.uiSession.sessionStatus.getSnapshot()
-            const ids = Array.isArray(row?.sessionIds) ? row.sessionIds : []
+            let rows = []
+            try {
+              rows = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
+            } catch { /* 服务不可用 */ }
+            if (!Array.isArray(rows) || rows.length === 0) rows = curRow !== null ? [curRow] : []
+            if (wsMenuFocus === null) wsMenuFocus = wsRowKey(curRow)
+            let focusRow = null
+            for (const row of rows) {
+              if (wsRowKey(row) === wsMenuFocus) { focusRow = row; break }
+            }
+            if (focusRow === null) focusRow = curRow !== null ? curRow : (rows.length > 0 ? rows[0] : null)
+            /* 左列：工作区（✓ 当前区，高亮 = 右列正在展示的区） */
+            const cols = document.createElement('div')
+            cols.style.cssText = 'display:flex;gap:4px;'
+            const left = document.createElement('div')
+            left.className = 'wcol-l'
+            left.style.cssText = 'flex:0 0 172px;max-height:52vh;overflow-y:auto;border-right:0.5px solid var(--dsw-alias-border-l3);padding-right:4px;margin-right:-2px;'
+            const lLabel = document.createElement('div')
+            lLabel.className = 'label'
+            lLabel.textContent = '工作区'
+            left.appendChild(lLabel)
+            const curKey = wsRowKey(curRow)
+            for (const row of rows) {
+              const key = wsRowKey(row)
+              const item = document.createElement('button')
+              item.type = 'button'
+              item.className = 'item' + (key === wsMenuFocus ? ' ws-focus' : '')
+              if (key === wsMenuFocus) item.style.background = 'var(--dsw-alias-interactive-bg-hover)'
+              if (key === curKey) item.setAttribute('data-on', '')
+              const check = document.createElement('span')
+              check.className = 'check'
+              check.textContent = '✓'
+              const txt = document.createElement('span')
+              txt.className = 'txt'
+              txt.textContent = typeof row.title === 'string' && row.title.length > 0 ? row.title : '（未命名）'
+              item.appendChild(check)
+              item.appendChild(txt)
+              item.addEventListener('click', () => {
+                if (wsMenuFocus !== key) { wsMenuFocus = key; renderWsMenu() }
+              })
+              left.appendChild(item)
+            }
+            cols.appendChild(left)
+            /* 右列：选中区的会话 */
+            const right = document.createElement('div')
+            right.className = 'wcol-r'
+            right.style.cssText = 'flex:1 1 auto;min-width:0;max-height:52vh;overflow-y:auto;'
+            const rLabel = document.createElement('div')
+            rLabel.className = 'label'
+            rLabel.textContent = '会话 · ' + (typeof focusRow?.title === 'string' && focusRow.title.length > 0 ? focusRow.title : '当前工作区')
+            right.appendChild(rLabel)
+            const ids = Array.isArray(focusRow?.sessionIds) ? focusRow.sessionIds : []
             let shown = 0
             for (const id of ids) {
               const summary = list.byId[id]
               if (summary === undefined || summary.origin === 'subagent') continue
+              if (summary.blank === true && id !== cur) continue
               const running = status.get(id)?.running === true || summary.running === true
               const unread = status.get(id)?.completionUnread === true
               const item = document.createElement('button')
@@ -210,28 +272,33 @@ try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺�
               const ic = document.createElement('span')
               ic.className = 'wic ' + (running ? 'run' : unread ? 'dot' : 'none')
               const txt = document.createElement('span')
+              txt.className = 'txt'
               txt.textContent = summary.displayTitle ?? id
               item.appendChild(check)
               item.appendChild(ic)
               item.appendChild(txt)
               item.addEventListener('click', () => { closeWsMenu(); ctx.uiWorkspace.openSession(id) })
-              wsMenu.appendChild(item)
+              right.appendChild(item)
               shown++
             }
             if (shown === 0) {
               const empty = document.createElement('div')
               empty.className = 'label'
               empty.textContent = '（本区暂无会话）'
-              wsMenu.appendChild(empty)
+              right.appendChild(empty)
             }
+            cols.appendChild(right)
+            wsMenu.appendChild(cols)
             /* 锚定在按钮正下方 */
             const rect = wsButton.getBoundingClientRect()
-            wsMenu.style.left = String(Math.max(8, Math.min(rect.left, window.innerWidth - 340))) + 'px'
+            wsMenu.style.left = String(Math.max(8, Math.min(rect.left, window.innerWidth - 500))) + 'px'
             wsMenu.style.top = String(rect.bottom + 6) + 'px'
+            wsMenu.style.minWidth = '400px'
+            wsMenu.style.maxWidth = '490px'
           }
           const toggleWsMenu = () => {
             wsMenu.hidden = !wsMenu.hidden
-            if (!wsMenu.hidden) { updateWsButton(); renderWsMenu() }
+            if (!wsMenu.hidden) { wsMenuFocus = null; updateWsButton(); renderWsMenu() }
           }
           wsButton.addEventListener('click', toggleWsMenu)
 
