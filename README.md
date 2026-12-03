@@ -1,7 +1,8 @@
 # dsh-geek-workbench-ui — DSH 极客 UI 工作台
 
 [![npm version](https://img.shields.io/npm/v/dsh-geek-workbench-ui?logo=npm)](https://www.npmjs.com/package/dsh-geek-workbench-ui)
-[![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/heartacker/dsh-geek-workbench-ui?logo=github)](https://github.com/heartacker/dsh-geek-workbench-ui/stargazers)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![CI](https://github.com/heartacker/dsh-geek-workbench-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/heartacker/dsh-geek-workbench-ui/actions/workflows/ci.yml)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6f42c1)](https://github.com/heartacker/dsh-geek-workbench-ui)
 
