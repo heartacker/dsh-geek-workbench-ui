@@ -103,7 +103,7 @@ sequenceDiagram
     M->>U: ✅ 完成 / ❓ 待交互（系统通知，可点击）
     K->>U: ✅ 子代理完成（聚合提示，被动）
     U->>U: 点击通知 → dsh://open 唤窗 + 直达会话
-    Note over M,U: 无人陪伴的问题 5 分钟后放行 agent（timed 模式）<br/>晚到的回答记入投影，下一轮可见
+    Note over M,U: 无人陪伴的问题 10 分钟后放行 agent（timed 模式，preset 内配置）<br/>晚到的回答记入投影，下一轮可见
 ```
 
 ## 功能
