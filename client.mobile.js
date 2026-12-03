@@ -7,10 +7,11 @@
          的 absolute 锚点），沉浸时 translateY(-100%) 滑走；scrollBody 的 padding-top
          同曲线收到 0，正文与顶栏同步上移补位，真正腾出阅读空间；
        - 顶栏锚定不能直取 previousElementSibling：scrollBody 与 header 之间隔着
-         hero.frame 占位输出（brand-official PixelWhale 的 display:contents 包裹层，
-         hero 阶段还多一个 canvas 兄弟），active 阶段取到 null、hero 阶段会误中 canvas。
-         改为沿 [data-conversation-content] 上溯到其父（.root）取 :scope > header，
-         只认 HEADER 标签；顶栏高度用 ResizeObserver 跟踪（标签换行 / 会话打开）；
+         hero.frame 占位输出与插槽运行时的 data-slot 包裹层（display:contents，
+         布局隐形），active 阶段取到 null、hero 阶段会误中 canvas。改为沿
+         [data-conversation-content] 逐级上爬取 [data-slot=conversation.header]
+         包裹层内的 header，只认 HEADER 标签；顶栏高度用 ResizeObserver 跟踪
+         （标签换行 / 会话打开）；
        - 输入区纯 compositor transform 收起为 44px 药丸，不改 seat offsetHeight，
          零布局重排、不惊动 ChatViewport / ResizeObserver；收起期间把
          --dsh-composer-height 临时压到 44px，回底按钮跟着让位药丸，恢复时按
@@ -173,22 +174,33 @@
           if (h > 0) root.style.setProperty('--dsh-mobile-hdr-h', String(h) + 'px')
         }
 
-        /* DOM 链（active）：.root > header + .body[data-conversation-content]
-           > .layer(display:contents, hero.frame) > .scrollBody。
-           沿 [data-conversation-content] 上溯到 .root 取直接子 header；
+        /* 插槽运行时（dsh-client-ui-renderer）为每个插槽输出包一层
+           div[data-slot=<name>]（ANCHOR_STYLE = display:contents，布局隐形）。
+           真实 DOM：.root > [data-slot=conversation.header] > header（标题行+对话/轨迹标签）
+                + [data-slot=conversation.content] > .body[data-conversation-content]
+                > .layer(display:contents, hero.frame) > .scrollBody。
+           display:contents 包裹层不生成盒，absolute 的 header 仍锚定 .root（position:relative）。
+           从 content 逐级上爬（≤3 层），每级优先取 conversation.header 包裹层内的
+           header，再回退到 anchor 之前兄弟里的第一个 header（本体或其内部）；
            只认 HEADER 标签，hero 阶段的 whale canvas 绝不会被误中。 */
         const findHeader = (scroll) => {
           const content = scroll.closest('[data-conversation-content]')
           if (content === null) return null
-          const parent = content.parentElement
-          if (parent !== null) {
-            const direct = parent.querySelector(':scope > header')
-            if (direct !== null) return direct
-          }
-          let prev = content.previousElementSibling
-          for (let i = 0; prev !== null && i < 8; i++) {
-            if (prev.tagName === 'HEADER') return prev
-            prev = prev.previousElementSibling
+          /* 兄弟扫描只认本体是 HEADER 的元素：包裹层情形走上面的精确选择器，
+             这里若再向兄弟内部搜 header 会误中无关面板（右栏/侧栏）里的 header。 */
+          const headerIn = (el) => el.tagName === 'HEADER' && content.contains(el) === false ? el : null
+          let anchor = content
+          for (let depth = 0; depth < 3; depth++) {
+            const parent = anchor.parentElement
+            if (parent === null) return null
+            const wrapped = parent.querySelector(':scope > [data-slot="conversation.header"] header')
+            if (wrapped !== null && content.contains(wrapped) === false) return wrapped
+            for (const child of parent.children) {
+              if (child === anchor || child.contains(anchor)) break
+              const hdr = headerIn(child)
+              if (hdr !== null) return hdr
+            }
+            anchor = parent
           }
           return null
         }

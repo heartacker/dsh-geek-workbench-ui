@@ -26,6 +26,23 @@
 - `test/forwarder.mjs`：转发器（GET / POST 大 body 流式 / WebSocket
   升级 / 外来 Host 透传）与网络解析策略的独立测试，`npm test` 一并执行。
 
+### 修复
+
+- **移动端沉浸阅读的顶栏从未隐藏**：顶栏锚定误用 `scrollBody.previousElementSibling`，
+  而真实 DOM 里 scrollBody 与 header 之间隔着两层布局隐形包裹——hero.frame 占位
+  输出（brand-official PixelWhale）和插槽运行时（dsh-client-ui-renderer）为每个
+  插槽输出包的 `div[data-slot=<name>]`（ANCHOR_STYLE = display:contents，DevTools
+  里极难察觉）——active 阶段取到 null，顶栏从未 overlay 化、从未滑走。改为沿
+  `[data-conversation-content]` 逐级上爬（≤3 层），优先取
+  `[data-slot=conversation.header]` 包裹层内的 header，回退只认本体是 HEADER 的
+  前置兄弟（绝不误中 whale canvas 与右栏/侧栏里的无关 header），并用
+  ResizeObserver 跟踪顶栏高度（标签换行 / 会话打开时同步让位量）。
+- **沉浸时真正腾出空间**：顶栏滑走的同时 scrollBody 的 padding-top 沿同一曲线
+  收到 0，正文与顶栏同步上移补位（此前 padding 常驻，顶栏藏了也只剩空白带）。
+- **换挡回摆与回底按钮错位**：padding 收放引发的 scrollTop 钳制不再回灌方向
+  判定（换挡后 280ms 抑制窗口）；输入卡收起期间回底按钮改让位 44px 药丸
+  （临时压低 `--dsh-composer-height`，恢复时按座位实测高度回写）。
+
 ## [1.0.1] - 2026-12-02
 
 ### 变更
