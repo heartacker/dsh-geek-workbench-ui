@@ -27,6 +27,7 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./client.styles": "./client.styles.js",
+    "./client.settings": "./client.settings.js",
     "./client.chatwidth": "./client.chatwidth.js",
     "./client.quickswitch": "./client.quickswitch.js",
     "./client.chatfold": "./client.chatfold.js",
@@ -40,6 +41,7 @@
     "index.js",
     "client.js",
     "client.styles.js",
+    "client.settings.js",
     "client.chatwidth.js",
     "client.quickswitch.js",
     "client.chatfold.js",
@@ -55,9 +57,10 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.chatfold.js && node --check client.mobile.js",
+    "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.chatfold.js && node --check client.mobile.js",
     "test:forwarder": "node test/forwarder.mjs",
-    "test": "npm run check && npm run test:forwarder"
+    "test:settings": "node test/settings.mjs",
+    "test": "npm run check && npm run test:forwarder && npm run test:settings"
   },
   "dsh": {
     "bundle": {

@@ -38,6 +38,9 @@
     return {
       inject: ['theme', 'layout', 'uiWorkspace', 'sessions', 'uiSession', 'sidebarRight', 'slots', 'locale'],
       async apply(ctx) {
+        /* 设置模块最先装载：所有功能开关的单一事实源（注册表 + 持久化 +
+           订阅广播），client.js 与各 chunk 按 isEnabled 守卫 / 联动。 */
+        const settings = await require.async('./client.settings.js')
         const { CSS } = await require.async('./client.styles.js')
         const chatWidth = await require.async('./client.chatwidth.js')
         const quickSwitch = await require.async('./client.quickswitch.js')
@@ -45,10 +48,11 @@
         const chatFold = await require.async('./client.chatfold.js')
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
-        chatWidth.init(ctx)
-        quickSwitch.init(ctx, PY)
-        mobileShell.init(ctx)
-        chatFold.init(ctx)
+        chatWidth.init(ctx, settings)
+        quickSwitch.init(ctx, PY, settings)
+        /* 移动端沉浸只在启动期判定（instant: false）：关 = 完全不挂载。 */
+        if (settings.isEnabled('mobile')) mobileShell.init(ctx)
+        chatFold.init(ctx, settings)
         ctx.effect(() => {
           const root = document.documentElement
           /* ── 运行模式判定 ──
@@ -285,6 +289,7 @@
           /* 标题 = 当前会话名（探针幽灵被守卫吞掉后，应用只在切会话时写一次——
              这里随 sessions.list 持续同步，格式与应用原生一致，避免互踩）。 */
           const syncWinTitle = () => {
+            if (!settings.isEnabled('win-title')) return
             try {
               const list = ctx.sessions.list.getSnapshot()
               let cur
@@ -422,13 +427,12 @@
           const checkItems = []
           const notifyCheckItems = []
           const wsColorCheckItems = []
-          let notifyEnabled = true
-          try { notifyEnabled = localStorage.getItem('dsh-ctb-notify') !== 'off' } catch { /* 忽略 */ }
-          let wsColorEnabled = true
-          try { wsColorEnabled = localStorage.getItem('dsh-ctb-wscolor') !== 'off' } catch { /* 忽略 */ }
+          /* 通知开关与标签色标已收编进设置模块（旧散键 dsh-ctb-notify /
+             dsh-ctb-wscolor 由 settings 一次性迁移），读取一律走 isEnabled。 */
+          const notifyOn = () => settings.isEnabled('notify')
+          const wsColorOn = () => settings.isEnabled('ws-color')
           const toggleWsColor = () => {
-            wsColorEnabled = !wsColorEnabled
-            try { localStorage.setItem('dsh-ctb-wscolor', wsColorEnabled ? 'on' : 'off') } catch { /* 忽略 */ }
+            settings.toggle('ws-color')
             syncMenuChecks()
             lastLayoutKey = ''
             renderTabs()
@@ -484,26 +488,27 @@
               else item.removeAttribute('data-on')
             }
             for (const item of notifyCheckItems) {
-              if (notifyEnabled) item.setAttribute('data-on', '')
+              if (notifyOn()) item.setAttribute('data-on', '')
               else item.removeAttribute('data-on')
             }
             for (const item of wsColorCheckItems) {
-              if (wsColorEnabled) item.setAttribute('data-on', '')
+              if (wsColorOn()) item.setAttribute('data-on', '')
               else item.removeAttribute('data-on')
             }
           }
 
-          /** 菜单分区定义：加自己的动作就在这里加一项。 */
+          /** 菜单分区定义：加自己的动作就在这里加一项；feat 指向所属功能
+              开关（settings 注册表 id），功能关闭时入口一起消失。 */
           const sections = [
             { label: '导航', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
-              { text: '快速切换器（Ctrl+Tab · 浏览器 Ctrl+`）', run: () => { window.__dshCtbQuickSwitch?.open() } },
-              { text: '设置中心（标题栏显隐 / 排序）', run: () => { toggleSettings() } },
-              { text: '对话大纲（Ctrl+Shift+O）', run: () => { toggleOutline() } },
-              { text: 'Prompt 片段库（Ctrl+Shift+K）', run: () => { openSnippetModal() } },
-              { text: '跳到下一个待交互 / 未读（Alt+N）', run: () => { jumpNextAttention() } },
-              { text: '导出当前对话为 Markdown', run: () => { exportConversationMarkdown() } },
-              { text: '复制最后一条完整回答', run: () => { copyLastReply() } },
+              { text: '快速切换器（Ctrl+Tab · 浏览器 Ctrl+`）', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
+              { text: '设置中心（功能开关 / 标题栏显隐）', run: () => { toggleSettings() } },
+              { text: '对话大纲（Ctrl+Shift+O）', feat: 'outline', run: () => { toggleOutline() } },
+              { text: 'Prompt 片段库（Ctrl+Shift+K）', feat: 'snippets', run: () => { openSnippetModal() } },
+              { text: '跳到下一个待交互 / 未读（Alt+N）', feat: 'notify', run: () => { jumpNextAttention() } },
+              { text: '导出当前对话为 Markdown', feat: 'export', run: () => { exportConversationMarkdown() } },
+              { text: '复制最后一条完整回答', feat: 'export', run: () => { copyLastReply() } },
               { text: '回到对话', run: () => ctx.layout.selectPanel(null) },
               { text: '插件页', run: () => ctx.layout.selectPanel('plugins') },
               { text: '切换左侧栏', run: () => ctx.layout.toggleSidebar() },
@@ -524,9 +529,9 @@
                   console.error('titlebar-tools: 打开 Web 版失败', error)
                 }
               } },
-              { text: '通知中心（监控 / 问答）', run: () => { toggleMonitor() } },
+              { text: '通知中心（监控 / 问答）', feat: 'notify', run: () => { toggleMonitor() } },
             ] },
-            { label: '问答折叠', items: [
+            { label: '问答折叠', feat: 'chat-fold', items: [
               { text: '全部折叠长消息（预览模式）', run: () => {
                 const api = window.__dshChatFold
                 if (api === undefined) { showToast('问答折叠模块未就绪'); return }
@@ -548,7 +553,7 @@
               { text: '跟随系统', theme: 'system' },
               { text: '标签工作区色标', wsColor: true },
             ] },
-            { label: '宽度', items: [
+            { label: '宽度', feat: 'chatwidth', items: [
               { text: '默认', width: 'default' },
               { text: '1080', width: '1080' },
               { text: '1200', width: '1200' },
@@ -560,54 +565,67 @@
             ] },
           ]
 
-          for (const section of sections) {
-            const label = document.createElement('div')
-            label.className = 'label'
-            label.textContent = section.label
-            menu.appendChild(label)
-            for (const item of section.items) {
-              const row = document.createElement('button')
-              row.type = 'button'
-              row.className = 'item'
-              row.setAttribute('role', 'menuitem')
-              const check = document.createElement('span')
-              check.className = 'check'
-              check.textContent = '✓'
-              const text = document.createElement('span')
-              text.textContent = item.text
-              row.append(check, text)
-              if (item.theme !== undefined) {
-                row.dataset.value = item.theme
-                checkItems.push(row)
-                row.addEventListener('click', () => { ctx.theme.setTheme(item.theme); closeMenu() })
-              } else if (item.width !== undefined) {
-                row.dataset.value = item.width
-                widthCheckItems.push(row)
-                row.addEventListener('click', () => {
-                  window.__dshChatWidth?.setMode(item.width)
-                  syncWidthButton()
-                  closeMenu()
-                })
-              } else if (item.wsColor === true) {
-                wsColorCheckItems.push(row)
-                row.addEventListener('click', () => { toggleWsColor(); closeMenu() })
-              } else if (item.notify === true) {
-                notifyCheckItems.push(row)
-                row.addEventListener('click', () => {
-                  notifyEnabled = !notifyEnabled
-                  try { localStorage.setItem('dsh-ctb-notify', notifyEnabled ? 'on' : 'off') } catch { /* 忽略 */ }
-                  syncMenuChecks()
-                  closeMenu()
-                })
-              } else {
-                row.addEventListener('click', () => {
-                  try { item.run() } catch (error) { console.warn('titlebar-tools:', error) }
-                  closeMenu()
-                })
+          /* 菜单内容可重建：功能开关变化时关闭的功能连入口一起消失
+             （勾选状态数组随之重填，syncMenuChecks / syncWidthButton 复刷）。 */
+          const renderMenu = () => {
+            checkItems.length = 0
+            widthCheckItems.length = 0
+            notifyCheckItems.length = 0
+            wsColorCheckItems.length = 0
+            menu.replaceChildren()
+            for (const section of sections) {
+              if (section.feat !== undefined && !settings.isEnabled(section.feat)) continue
+              const label = document.createElement('div')
+              label.className = 'label'
+              label.textContent = section.label
+              menu.appendChild(label)
+              for (const item of section.items) {
+                if (item.feat !== undefined && !settings.isEnabled(item.feat)) continue
+                const row = document.createElement('button')
+                row.type = 'button'
+                row.className = 'item'
+                row.setAttribute('role', 'menuitem')
+                const check = document.createElement('span')
+                check.className = 'check'
+                check.textContent = '✓'
+                const text = document.createElement('span')
+                text.textContent = item.text
+                row.append(check, text)
+                if (item.theme !== undefined) {
+                  row.dataset.value = item.theme
+                  checkItems.push(row)
+                  row.addEventListener('click', () => { ctx.theme.setTheme(item.theme); closeMenu() })
+                } else if (item.width !== undefined) {
+                  row.dataset.value = item.width
+                  widthCheckItems.push(row)
+                  row.addEventListener('click', () => {
+                    window.__dshChatWidth?.setMode(item.width)
+                    syncWidthButton()
+                    closeMenu()
+                  })
+                } else if (item.wsColor === true) {
+                  wsColorCheckItems.push(row)
+                  row.addEventListener('click', () => { toggleWsColor(); closeMenu() })
+                } else if (item.notify === true) {
+                  notifyCheckItems.push(row)
+                  row.addEventListener('click', () => {
+                    settings.toggle('notify')
+                    syncMenuChecks()
+                    closeMenu()
+                  })
+                } else {
+                  row.addEventListener('click', () => {
+                    try { item.run() } catch (error) { console.warn('titlebar-tools:', error) }
+                    closeMenu()
+                  })
+                }
+                menu.appendChild(row)
               }
-              menu.appendChild(row)
             }
+            syncMenuChecks()
+            syncWidthButton()
           }
+          renderMenu()
           /* ---- 顶层按钮：手机访问 ----
              一个按钮：面板顶部按配置列网络页签（WiFi / 蒲公英 / …），
              点击切换对应二维码；host 半对本宿主自身签发带 token 的 URL
@@ -1232,7 +1250,7 @@
             }
             entry.group.classList.toggle('is-kid', isKid)
             entry.group.classList.toggle('is-pinned', pinnedSet.has(id))
-            const wsColor = wsColorEnabled ? wsColorOf(wsTitle) : undefined
+            const wsColor = wsColorOn() ? wsColorOf(wsTitle) : undefined
             if (wsColor !== undefined) {
               entry.group.style.setProperty('--dsh-ws-color', wsColor)
               entry.group.setAttribute('data-ws-color', '')
@@ -1615,7 +1633,7 @@
               else if (status.get(id)?.completionUnread === true) prevCompletion.set(id, 'unread')
               else prevCompletion.set(id, 'idle')
             }
-            if (notifyEnabled) {
+            if (notifyOn()) {
               if (doneMains.length > 0 || doneKids.length > 0) playAlertTone('done')
               if (pendingMains.length > 0) playAlertTone('pending')
               for (const id of doneMains) {
@@ -1975,23 +1993,24 @@
           const openCommandPalette = () => {
             closeModal()
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            /* feat 指向所属功能开关：关闭的功能不进命令列表。 */
             const commands = [
-              { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutline() },
-              { title: '问答折叠：全部折叠长消息', hint: '折叠', run: () => {
+              { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', feat: 'outline', run: () => toggleOutline() },
+              { title: '问答折叠：全部折叠长消息', hint: '折叠', feat: 'chat-fold', run: () => {
                 const n = window.__dshChatFold?.collapseAll() ?? 0
                 showToast(n > 0 ? '已折叠 ' + String(n) + ' 条长消息' : '当前没有可折叠的长消息')
               } },
-              { title: '问答折叠：全部展开长消息', hint: '折叠', run: () => {
+              { title: '问答折叠：全部展开长消息', hint: '折叠', feat: 'chat-fold', run: () => {
                 const n = window.__dshChatFold?.expandAll() ?? 0
                 showToast(n > 0 ? '已展开 ' + String(n) + ' 条长消息' : '当前没有已折叠的长消息')
               } },
-              { title: '设置中心：标题栏控件显隐 / 排序', hint: '外观', run: () => toggleSettings() },
-              { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', run: () => { window.__dshCtbQuickSwitch?.open() } },
-              { title: '导出当前对话为 Markdown (.md)', hint: '导出', run: () => exportConversationMarkdown() },
-              { title: '复制最后一条完整回答', hint: '导出', run: () => copyLastReply() },
-              { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', run: () => jumpNextAttention() },
-              { title: '打开通知中心（监控 / 问答）', hint: '通知', run: () => toggleMonitor() },
-              { title: '打开 Prompt 片段库', hint: 'Ctrl+Shift+K', run: () => openSnippetModal() },
+              { title: '设置中心：功能开关 / 标题栏控件', hint: '外观', run: () => toggleSettings() },
+              { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
+              { title: '导出当前对话为 Markdown (.md)', hint: '导出', feat: 'export', run: () => exportConversationMarkdown() },
+              { title: '复制最后一条完整回答', hint: '导出', feat: 'export', run: () => copyLastReply() },
+              { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', feat: 'notify', run: () => jumpNextAttention() },
+              { title: '打开通知中心（监控 / 问答）', hint: '通知', feat: 'notify', run: () => toggleMonitor() },
+              { title: '打开 Prompt 片段库', hint: 'Ctrl+Shift+K', feat: 'snippets', run: () => openSnippetModal() },
               { title: '切换浅色 / 深色主题', hint: '主题', run: () => {
                 const s = ctx.theme.getTheme().active.colorScheme
                 ctx.theme.setTheme(s === 'dark' ? 'light' : 'dark')
@@ -2002,16 +2021,16 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() !== undefined) ctx.sidebarRight.toggleExpanded()
               } },
               { title: '手机访问二维码', hint: '网络', run: () => { void showShare() } },
-              { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', run: () => cycleSoundMode() },
-              { title: '标签工作区色标（当前：' + (wsColorEnabled ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
-              { title: '聊天宽度：默认', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
-              { title: '聊天宽度：1080', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1080'); syncWidthButton() } },
-              { title: '聊天宽度：1200', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1200'); syncWidthButton() } },
-              { title: '聊天宽度：1440', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('1440'); syncWidthButton() } },
-              { title: '聊天宽度：全宽', hint: '宽度', run: () => { window.__dshChatWidth?.setMode('full'); syncWidthButton() } },
+              { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', feat: 'notify', run: () => cycleSoundMode() },
+              { title: '标签工作区色标（当前：' + (wsColorOn() ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
+              { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
+              { title: '聊天宽度：1080', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1080'); syncWidthButton() } },
+              { title: '聊天宽度：1200', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1200'); syncWidthButton() } },
+              { title: '聊天宽度：1440', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1440'); syncWidthButton() } },
+              { title: '聊天宽度：全宽', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('full'); syncWidthButton() } },
               { title: '回到对话', hint: '导航', run: () => ctx.layout.selectPanel(null) },
               { title: '打开插件页', hint: '导航', run: () => ctx.layout.selectPanel('plugins') },
-            ]
+            ].filter(c => c.feat === undefined || settings.isEnabled(c.feat))
             const backdrop = document.createElement('div')
             backdrop.className = 'dsh-ctb-qs-backdrop'
             const box = document.createElement('div')
@@ -2396,6 +2415,7 @@
           let outlinePeekTimer = 0
           let outlineLeaveTimer = 0
           const scheduleOutlinePeek = () => {
+            if (!settings.isEnabled('outline')) return /* 功能关闭：不触发速览 */
             clearTimeout(outlineLeaveTimer)
             if (outlinePinned || outlinePeek) return
             clearTimeout(outlinePeekTimer)
@@ -2424,15 +2444,17 @@
           document.body.appendChild(outlineRail)
           document.body.appendChild(outlinePanel)
 
-          /* ---- 设置中心：标题栏控件显隐 + 排序 ----
-             控件条右端 ⚙ 呼出，☰ 菜单 / Ctrl+Shift+P 也可打开；配置存
-             localStorage（dsh-ctb-strip：hidden + order），无效/未配置回退
-             全量默认——就算把 ⚙ 和 ☰ 都藏起来，命令面板仍能找回，绝不锁死。 */
+          /* ---- 设置中心：功能开关 + 标题栏控件显隐 + 排序 ----
+             控件条右端 ⚙ 呼出，☰ 菜单 / Ctrl+Shift+P 也可打开。
+             功能开关走 settings 模块（dsh-ctb-features，即时生效）；
+             控件显隐 / 排序存 localStorage（dsh-ctb-strip：hidden + order），
+             无效/未配置回退全量默认——就算把 ⚙ 和 ☰ 都藏起来，命令面板
+             仍能找回，绝不锁死。 */
           const SLIDERS_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4.2h5.4M10.9 4.2H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="9.1" cy="4.2" r="1.7" stroke="currentColor" stroke-width="1.3"/><path d="M2 8h1.2M6.7 8H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="4.9" cy="8" r="1.7" stroke="currentColor" stroke-width="1.3"/><path d="M2 11.8h7.2M12.7 11.8H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="10.9" cy="11.8" r="1.7" stroke="currentColor" stroke-width="1.3"/></svg>'
           const settingsButton = document.createElement('button')
           settingsButton.type = 'button'
           settingsButton.innerHTML = SLIDERS_SVG
-          settingsButton.title = '设置中心（标题栏显隐 / 排序）'
+          settingsButton.title = '设置中心（功能开关 / 标题栏显隐）'
           settingsButton.setAttribute('aria-haspopup', 'dialog')
           settingsButton.setAttribute('aria-expanded', 'false')
           const stripControls = [
@@ -2476,20 +2498,77 @@
               if (c !== undefined) bar.appendChild(c.el)
             }
           }
-          /* ---- 设置中心弹层 ---- */
+          /* ---- 设置中心弹层：上半功能开关（settings 注册表），下半标题栏控件 ---- */
           const settingsPanel = document.createElement('div')
           settingsPanel.className = 'dsh-ctb-settings'
           settingsPanel.setAttribute('role', 'dialog')
           settingsPanel.hidden = true
           settingsPanel.innerHTML = [
-            '<div class="label">设置中心 · 标题栏控件</div>',
-            '<div class="slist"></div>',
+            '<div class="label">设置中心</div>',
+            '<div class="sbody">',
+            '  <div class="label gl">功能开关</div>',
+            '  <div class="slist feats"></div>',
+            '  <div class="label gl">标题栏控件</div>',
+            '  <div class="slist strip"></div>',
+            '</div>',
             '<div class="sfoot">',
-            '  <span class="hint">勾选 = 显示 · ↑↓ = 排序 · Ctrl+Shift+P 可找回</span>',
+            '  <span class="hint">开关即时生效 · 命令面板常驻可找回</span>',
             '  <button type="button" class="reset">恢复默认</button>',
             '</div>',
           ].join('')
-          const settingsList = settingsPanel.querySelector('.slist')
+          const settingsList = settingsPanel.querySelector('.slist.strip')
+          const featList = settingsPanel.querySelector('.slist.feats')
+          /* 功能开关行：点击即切换（DOM 联动由 settings 订阅广播驱动）；
+             instant: false 的功能标注「刷新生效」，改动后标签变「点击刷新」。 */
+          const loadedFeat = new Map(settings.FEATURES.map(f => [f.id, settings.isEnabled(f.id)]))
+          const renderFeatureRows = () => {
+            featList.replaceChildren()
+            for (const group of settings.GROUPS) {
+              const feats = settings.FEATURES.filter(f => f.group === group.id)
+              if (feats.length === 0) continue
+              const gl = document.createElement('div')
+              gl.className = 'label gl'
+              gl.textContent = settings.groupLabel(group)
+              featList.appendChild(gl)
+              for (const f of feats) {
+                const row = document.createElement('div')
+                row.className = 'srow'
+                const main = document.createElement('button')
+                main.type = 'button'
+                main.className = 'smain'
+                if (settings.isEnabled(f.id)) main.setAttribute('data-on', '')
+                main.title = settings.desc(f)
+                const check = document.createElement('span')
+                check.className = 'check'
+                check.textContent = '✓'
+                const label = document.createElement('span')
+                label.className = 'slabel'
+                label.textContent = settings.label(f)
+                main.append(check, label)
+                main.addEventListener('click', () => {
+                  settings.toggle(f.id)
+                  renderFeatureRows()
+                })
+                row.appendChild(main)
+                if (f.instant !== true) {
+                  const tag = document.createElement('button')
+                  tag.type = 'button'
+                  tag.className = 'stag'
+                  if (loadedFeat.get(f.id) !== settings.isEnabled(f.id)) {
+                    tag.textContent = '点击刷新'
+                    tag.title = '该开关在启动期生效，点击刷新页面'
+                    tag.addEventListener('click', () => location.reload())
+                  } else {
+                    tag.textContent = '刷新生效'
+                    tag.title = '该开关在启动期生效，改动后需刷新页面'
+                    tag.disabled = true
+                  }
+                  row.appendChild(tag)
+                }
+                featList.appendChild(row)
+              }
+            }
+          }
           const renderSettingsRows = () => {
             settingsList.replaceChildren()
             stripOrder.forEach((id, idx) => {
@@ -2544,8 +2623,10 @@
             stripHidden = new Set()
             stripOrder = stripIds.slice()
             try { localStorage.removeItem(STRIP_KEY) } catch { /* 忽略 */ }
+            settings.reset() /* 订阅广播 → applyFeatureStates 全量联动 */
             applyStripLayout()
             renderSettingsRows()
+            renderFeatureRows()
           })
           const closeSettings = () => {
             settingsPanel.hidden = true
@@ -2557,6 +2638,7 @@
             settingsButton.setAttribute('aria-expanded', settingsPanel.hidden ? 'false' : 'true')
             if (!settingsPanel.hidden) {
               renderSettingsRows()
+              renderFeatureRows()
               const rect = settingsButton.getBoundingClientRect()
               const width = settingsPanel.getBoundingClientRect().width
               if (rect.width === 0) {
@@ -2571,6 +2653,29 @@
           }
           settingsButton.addEventListener('click', toggleSettings)
           applyStripLayout()
+
+          /* ---- 功能开关中央应用器：settings 订阅广播 → DOM 显隐 / 菜单重建 /
+             模块联动，绝大多数开关即时生效。chatwidth 的宽度覆盖由其模块
+             自行门控（关 = 撤销覆盖，存储档位保留），此处只需复刷菜单勾选。 ---- */
+          const applyFeatureStates = () => {
+            const off = (id) => !settings.isEnabled(id)
+            bar.toggleAttribute('data-ctb-feat-off', off('titlebar'))
+            tabsStrip.toggleAttribute('data-ctb-feat-off', off('tabs'))
+            wsButton.toggleAttribute('data-ctb-feat-off', off('ws-button'))
+            outlineRail.toggleAttribute('data-ctb-feat-off', off('outline'))
+            outlinePanel.toggleAttribute('data-ctb-feat-off', off('outline'))
+            bellButton.toggleAttribute('data-ctb-feat-off', off('notify'))
+            monitorPanel.toggleAttribute('data-ctb-feat-off', off('notify'))
+            root.toggleAttribute('data-ctb-no-sidebar-status', off('sidebar-status'))
+            if (off('outline')) setOutlinePinned(false)
+            if (off('notify')) closeMonitor()
+            renderMenu()
+            lastLayoutKey = ''
+            renderTabs()
+            syncWidthButton()
+            syncTabsRight()
+          }
+          const stopSettingsSync = settings.subscribe(applyFeatureStates)
 
           /* 点外部 / Esc 关闭菜单。 */
           const onPointerDown = (event) => {
@@ -2588,17 +2693,15 @@
           const onKeyDown = (event) => {
             if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); setOutlinePinned(false); closeModal(); return }
             if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
-              event.preventDefault()
-              jumpNextAttention()
+              if (settings.isEnabled('notify')) { event.preventDefault(); jumpNextAttention() }
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
+              /* 命令面板常驻（兜底找回入口），不受功能开关约束。 */
               event.preventDefault()
               openCommandPalette()
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
-              event.preventDefault()
-              openSnippetModal()
+              if (settings.isEnabled('snippets')) { event.preventDefault(); openSnippetModal() }
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
-              event.preventDefault()
-              toggleOutline()
+              if (settings.isEnabled('outline')) { event.preventDefault(); toggleOutline() }
             }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
@@ -2621,6 +2724,7 @@
           barResizeObserver.observe(bar)
           window.addEventListener('resize', syncTabsRight)
           syncTabsRight()
+          applyFeatureStates() /* 功能开关初始落地：显隐 / 菜单过滤 / chatwidth 还原 */
           document.body.appendChild(menu)
           document.body.appendChild(wsMenu)
           document.body.appendChild(sharePanel)
@@ -2643,6 +2747,7 @@
             if (typeof stopThemeSync === 'function') stopThemeSync()
             if (typeof stopTabSkinSync === 'function') stopTabSkinSync()
             if (typeof stopWidthSync === 'function') stopWidthSync()
+            if (typeof stopSettingsSync === 'function') stopSettingsSync()
             layoutObserver.disconnect()
             if (typeof stopTabsList === 'function') stopTabsList()
             if (typeof stopWsSync === 'function') stopWsSync()
@@ -2849,6 +2954,7 @@
             } catch { /* 忽略 */ }
           }
           const onKeyDown = (e) => {
+            if (!settings.isEnabled('input-history')) return
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
             if (e.isComposing || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
             const y = caretY()
@@ -2866,6 +2972,7 @@
             }, 0)
           }
           const onEnter = (e) => {
+            if (!settings.isEnabled('input-history')) return
             if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
             if (e.isComposing) return
             const txt = readComposerText().trim()
@@ -2886,6 +2993,7 @@
             try { return localStorage.getItem(draftKey(sid)) || '' } catch { return '' }
           }
           const restoreDraftIfEmpty = (sid) => {
+            if (!settings.isEnabled('input-history')) return
             if (sid === undefined || state.editor === null) return
             const saved = loadDraft(sid)
             if (saved.length === 0) return
@@ -2905,6 +3013,7 @@
           /* 用户动手改了召回内容 → 立刻脱钩：修改版成为新草稿，
              翻页不再覆盖它；发送时按新条目入史 */
           const onInput = () => {
+            if (!settings.isEnabled('input-history')) return
             try {
               if (state.pointer !== -1 && Date.now() - state.lastSet > 300) {
                 state.draft = readComposerText()

@@ -6,7 +6,7 @@
        后缀），高亮停在当前会话；再敲 Tab（Shift 反向）或 ↑↓ 移动；
        Enter 立即确认；Esc 取消；松开 Ctrl：动过 → 切走，
        没动过 = 列表留驻继续浏览（绝不误切）。 */
-    function init(ctx, PY) {
+    function init(ctx, PY, settings) {
       ctx.effect(() => {
         if (window.__dshCtbQuick === true) return /* 幽灵实例去重 */
         window.__dshCtbQuick = true
@@ -225,6 +225,9 @@
         window.__dshCtbQuickSwitch = { open }
         const onKey = (e) => {
           if (e.isComposing) return
+          /* 功能开关：quickswitch 关闭时不响应唤出键（面板开着时导航键照常，
+             由订阅负责关闭）。 */
+          if (settings !== undefined && !settings.isEnabled('quickswitch')) return
           if (window.__dshCtbQuickOpen === true) {
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); return }
             if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(true); return }
@@ -260,7 +263,14 @@
         document.addEventListener('keydown', onKey, true)
         document.addEventListener('keyup', onKeyUp, true)
         window.addEventListener('blur', onBlur)
+        /* 功能开关：运行中被关闭时立即收起面板（订阅广播驱动）。 */
+        const stopFeatSync = settings !== undefined
+          ? settings.subscribe(() => {
+              if (!settings.isEnabled('quickswitch') && window.__dshCtbQuickOpen === true) close(false)
+            })
+          : null
         return () => {
+          if (stopFeatSync !== null) stopFeatSync()
           document.removeEventListener('keydown', onKey, true)
           document.removeEventListener('keyup', onKeyUp, true)
           window.removeEventListener('blur', onBlur)

@@ -214,6 +214,7 @@
     function cfScan(force) {
       cfScanQueued = false
       if (cfDisposed) return
+      if (!cfFeatOn()) return
       const now = Date.now()
       const allowMeasure = force === true || now - cfLastFullScan >= 300
       if (!allowMeasure) {
@@ -400,7 +401,21 @@
       useEffect(() => cfSubscribe(() => { setCounts({ foldable: cfCounts.foldable, collapsed: cfCounts.collapsed }) }), [])
       return counts
     }
+    /* 功能开关（settings 模块注入）：chat-fold 关闭 = 扫描跳过 + 现有折叠
+       即时解除（折叠状态本就不持久化，重开重新武装），会话头按钮随开关显隐。 */
+    let cfSettings = null
+    const cfFeatOn = () => cfSettings === null || cfSettings.isEnabled('chat-fold')
+    function cfUseFeatOn() {
+      const [on, setOn] = useState(cfFeatOn())
+      useEffect(() => {
+        if (cfSettings === null) return undefined
+        return cfSettings.subscribe(() => setOn(cfFeatOn()))
+      }, [])
+      return on
+    }
     function ChatFoldAction(props) {
+      const featOn = cfUseFeatOn()
+      if (!featOn) return null
       const t = cfTranslator(props)
       const counts = cfUseCounts()
       const hasFoldable = counts.foldable > 0
@@ -424,8 +439,9 @@
     }
 
     return {
-      init(ctx) {
+      init(ctx, settings) {
         /* 词典：沿用 chat-width 的 locale 注册方式。 */
+        cfSettings = settings ?? null
         const locale = typeof ctx.locale === 'object' && ctx.locale !== null
           ? ctx.locale
           : ctx.get('locale')
@@ -462,7 +478,19 @@
           cfSchedule()
           /* 首屏内容异步就位：稍后补一轮强制全量扫描。 */
           const timer = window.setTimeout(() => { cfScan(true) }, 900)
+          /* 功能开关：关闭时解除全部折叠并停扫，开启时重扫武装。 */
+          const stopFeatSync = cfSettings !== null
+            ? cfSettings.subscribe(() => {
+                if (cfFeatOn()) cfSchedule()
+                else {
+                  for (const row of document.querySelectorAll('[data-dsh-fold-row]')) cfDisarm(row)
+                  cfCollapsed.clear()
+                  cfRefreshCounts()
+                }
+              })
+            : null
           return () => {
+            if (stopFeatSync !== null) stopFeatSync()
             cfDisposed = true
             window.clearTimeout(timer)
             cfObserver?.disconnect()
