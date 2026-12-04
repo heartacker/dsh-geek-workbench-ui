@@ -234,7 +234,13 @@
             }
             return
           }
-          if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
+          /* 桌面壳：Ctrl+Tab。普通浏览器把 Ctrl+Tab 留给了切标签页（页面收不到
+             keydown），补一把 Ctrl+`（Backquote）作为等效唤出键；面板内的
+             Tab/↑↓/Enter/Esc 导航两种环境一致。 */
+          const ctrlTab = e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab'
+          const ctrlBackquote = window.__dshCtbMode !== 'desktop'
+            && e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`'
+          if (ctrlTab || ctrlBackquote) {
             e.preventDefault(); e.stopPropagation()
             open()
           }

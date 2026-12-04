@@ -37,6 +37,15 @@ export const inject = ['webServer', 'connection', 'webApp']
 const STATE_FILE = join(homedir(), '.dsh', 'titlebar-tools-web.json')
 const DEFAULT_LAN_PORT = 3080
 
+/* PWA 安装图标（icon.svg 的固定色变体：currentColor 在独立图标文件里无宿主可取）。 */
+const PWA_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">'
+  + '<rect width="64" height="64" rx="14" fill="#4D6BFE"/>'
+  + '<rect x="12" y="14" width="40" height="34" rx="6" stroke="#fff" stroke-width="3"/>'
+  + '<path d="M12 24H52" stroke="#fff" stroke-width="2.5"/>'
+  + '<rect x="18" y="29" width="10" height="13" rx="2.5" fill="#fff" opacity="0.5"/>'
+  + '<rect x="31" y="29" width="15" height="13" rx="2.5" stroke="#fff" stroke-width="2.2"/>'
+  + '</svg>'
+
 /* ───────────────────────── IPv4 地址分类与探测 ───────────────────────── */
 
 function ipv4ToLong(ip) {
@@ -379,4 +388,51 @@ export function apply(ctx) {
       sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url })
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
+
+  /* 路由 3  GET /titlebar-tools/manifest.webmanifest[?start=<站内路径>]
+     PWA 安装清单。客户端半在浏览器/PWA 模式下动态注入 <link rel="manifest">，
+     浏览器「安装应用 / 创建快捷方式」后以 window-controls-overlay 优先打开：
+     安装出的 PWA 窗口把标题栏区域交给页面（env(titlebar-area-*)），极客台
+     的控件条/标签条直接落在该区域并可拖拽移动窗口。静态数据无凭据，不做
+     connection 认证守卫（清单抓取发生在安装流程，可能不带会话 cookie）。
+     start 参数由客户端按当前已认证地址注入（仅接受站内相对路径，拒绝 // 开
+     头的协议相对地址），安装后冷启动尽量直达原视图。 */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/manifest.webmanifest',
+    handler: (req, res) => {
+      if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      let start = '/'
+      const wanted = query.get('start') ?? ''
+      if (wanted.startsWith('/') && !wanted.startsWith('//') && !wanted.startsWith('/\\')) start = wanted
+      res.statusCode = 200
+      res.setHeader('content-type', 'application/manifest+json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(JSON.stringify({
+        name: 'DeepSeek Harness',
+        short_name: 'DSH',
+        start_url: start,
+        scope: '/',
+        display: 'standalone',
+        display_override: ['window-controls-overlay', 'standalone'],
+        background_color: '#ffffff',
+        theme_color: '#4D6BFE',
+        icons: [{ src: '/titlebar-tools/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
+      }))
+    },
+  }), 'titlebar-tools: GET /titlebar-tools/manifest.webmanifest')
+
+  /* 路由 4  GET /titlebar-tools/icon.svg —— PWA 安装图标（固定色）。 */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/icon.svg',
+    handler: (req, res) => {
+      if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+      res.statusCode = 200
+      res.setHeader('content-type', 'image/svg+xml; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(PWA_ICON_SVG)
+    },
+  }), 'titlebar-tools: GET /titlebar-tools/icon.svg')
 }

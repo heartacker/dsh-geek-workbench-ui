@@ -49,11 +49,59 @@
         mobileShell.init(ctx)
         ctx.effect(() => {
           const root = document.documentElement
-          if (!root.hasAttribute('data-windows-titlebar')) return undefined
+          /* ── 运行模式判定 ──
+             desktop：Windows 桌面壳（preload 注入 data-windows-titlebar，原行为不变）；
+             wco：PWA 桌面窗口（window-controls-overlay，浏览器把标题栏区域交给页面）；
+             web：普通浏览器标签页——自建 title 栏（官方布局按 Windows 标题栏语义
+                  让出 40px 顶带，控件条/标签条/工作区按钮全部落位）。
+             macOS 桌面壳（data-platform=darwin）与窄屏/触屏（手机，交给 mobileShell）
+             维持原状不接管。 */
+          const desktopTitlebar = root.hasAttribute('data-windows-titlebar')
+          let mode = 'web'
+          if (desktopTitlebar) {
+            mode = 'desktop'
+          } else if (root.getAttribute('data-platform') === 'darwin') {
+            return undefined
+          } else {
+            try {
+              const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+              const narrow = typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches
+              if (coarse || narrow) return undefined
+              const wco = navigator.windowControlsOverlay
+              const wcoQuery = typeof matchMedia === 'function' && matchMedia('(display-mode: window-controls-overlay)').matches
+              if ((typeof wco === 'object' && wco !== null && wco.visible === true) || wcoQuery) mode = 'wco'
+            } catch { /* 检测失败按 web 处理 */ }
+          }
+          root.dataset.ctbMode = mode
+          window.__dshCtbMode = mode
+          /* 浏览器/PWA：把「标题栏存在」的官方语义补上（官方布局据此让出顶带、
+             侧栏开关上移入顶带），高度对齐桌面壳的 40px；WCO 用浏览器实际高度。
+             HMR/卸载时在清理函数里还原。 */
+          const selfTitlebar = mode !== 'desktop'
+          if (selfTitlebar) {
+            root.setAttribute('data-windows-titlebar', '')
+            root.style.setProperty('--dsh-windows-titlebar-height',
+              mode === 'wco' ? 'env(titlebar-area-height, 40px)' : '40px')
+          }
           const element = document.createElement('style')
           element.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
           element.textContent = CSS
           document.head.appendChild(element)
+
+          /* PWA 接入：页面没有 manifest 时补一个（宿主半提供
+             /titlebar-tools/manifest.webmanifest）。浏览器「安装应用 / 创建
+             快捷方式」后，PWA 窗口优先以 window-controls-overlay 打开——
+             标题栏区域交给页面，控件条/标签条落在该区域且可拖拽移动窗口。 */
+          let manifestLink = null
+          if (selfTitlebar && document.querySelector('link[rel="manifest"]') === null) {
+            try {
+              manifestLink = document.createElement('link')
+              manifestLink.rel = 'manifest'
+              manifestLink.href = '/titlebar-tools/manifest.webmanifest?start='
+                + encodeURIComponent(location.pathname + location.search)
+              document.head.appendChild(manifestLink)
+            } catch { /* 忽略 */ }
+          }
 
           const bar = document.createElement('div')
           bar.className = 'dsh-ctb-bar'
@@ -170,6 +218,17 @@
             }
           }
           menuButton.addEventListener('click', toggleMenu)
+          /* 浏览器里申请通知权限需要用户手势：首次点开菜单时顺手申请
+             （桌面 Electron 自动授予，此调用无感）。 */
+          if (mode !== 'desktop') {
+            menuButton.addEventListener('click', () => {
+              try {
+                if (typeof Notification === 'function' && Notification.permission === 'default') {
+                  void Notification.requestPermission()
+                }
+              } catch { /* 忽略 */ }
+            })
+          }
 
           /* ---- 顶层按钮：当前工作区（下拉切换本区会话）----
              侧栏隐藏时的常驻定位锚：按钮常显当前工作区名，
@@ -1449,14 +1508,18 @@
                   notice.onclick = () => {
                     try { ctx.uiWorkspace.openSession(sessionId) } catch { /* 忽略 */ }
                     /* 后台时唤起主窗口：dsh://open → 单实例 second-instance →
-                       官方 focusPrimaryWindow（restore+show+focus）。 */
+                       官方 focusPrimaryWindow（restore+show+focus）。
+                       仅桌面模式（dsh:// 协议注册在桌面 App）；浏览器/PWA 内
+                       点击通知只做页内切会话 + window.focus，不抢桌面窗口。 */
                     try {
-                      const anchor = document.createElement('a')
-                      anchor.href = 'dsh://open'
-                      anchor.style.display = 'none'
-                      document.body.appendChild(anchor)
-                      anchor.click()
-                      anchor.remove()
+                      if (window.__dshCtbMode === 'desktop') {
+                        const anchor = document.createElement('a')
+                        anchor.href = 'dsh://open'
+                        anchor.style.display = 'none'
+                        document.body.appendChild(anchor)
+                        anchor.click()
+                        anchor.remove()
+                      }
                     } catch { /* 唤不起则只切会话 */ }
                     try { window.focus() } catch { /* 忽略 */ }
                     try { notice.close() } catch { /* 已关 */ }
@@ -1730,6 +1793,32 @@
           }
           const sidebarResizeObserver = new ResizeObserver(() => { placeTabs() })
           const placeTabs = () => {
+            if (mode !== 'desktop') {
+              /* 浏览器 / PWA：无官方 Windows 菜单锚点——标签条左缘贴主内容区
+                 左缘（侧栏展开时越过卡片圆角 +16；收起时贴官方
+                 --dsh-windows-menu-start 让位侧栏开关/新建按钮），右缘由 CSS
+                 按模式预留控件条宽度（web 252px / wco env(titlebar-area-*)）。 */
+              let left = 56
+              if (!leftCollapsed()) {
+                const sidebarEl = findSidebarEl()
+                if (sidebarEl !== null) {
+                  if (observedSidebar !== sidebarEl) {
+                    if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
+                    sidebarResizeObserver.observe(sidebarEl)
+                    observedSidebar = sidebarEl
+                  }
+                  const sRect = sidebarEl.getBoundingClientRect()
+                  if (sRect.width > 0) left = Math.round(sRect.right) + 16
+                }
+              } else {
+                const raw = getComputedStyle(document.documentElement)
+                  .getPropertyValue('--dsh-windows-menu-start').trim()
+                left = (parseFloat(raw) || 48) + 8
+              }
+              wsButton.style.maxWidth = '180px'
+              tabsStrip.style.left = Math.max(8, left) + 'px'
+              return true
+            }
             const host = document.querySelector('[data-windows-menu]')
             if (host === null) return false
             const rect = host.getBoundingClientRect()
@@ -2241,6 +2330,13 @@
             sharePanel.remove()
             monitorPanel.remove()
             element.remove()
+            if (manifestLink !== null) manifestLink.remove()
+            /* 还原自建的标题栏语义（HMR 重载会先清理再重挂）。 */
+            if (selfTitlebar) {
+              root.removeAttribute('data-windows-titlebar')
+              root.style.removeProperty('--dsh-windows-titlebar-height')
+            }
+            if (root.dataset.ctbMode !== undefined) delete root.dataset.ctbMode
           }
         }, 'titlebar-tools: caption band + controls + menu')
 

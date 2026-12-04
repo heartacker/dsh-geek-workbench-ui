@@ -482,6 +482,39 @@
       '  border: 0.5px solid var(--dsw-alias-border-l3); box-shadow: 0 6px 20px rgba(0,0,0,0.22);',
       '  pointer-events: none;',
       '}',
+      /* ---- 浏览器 / PWA 模式（html[data-ctb-mode] 由 client.js 判定后落标）----
+         web：普通浏览器标签页——页面没有窗口标题栏，client.js 给 <html> 补上
+              data-windows-titlebar 语义让官方布局让出 40px 顶带，本插件控件条
+              右贴边（无 WCO 窗口按钮，不吃桌面版的 148px 右距）；
+         wco：PWA 桌面窗口（window-controls-overlay）——浏览器把标题栏区域交给
+              页面，控件条/标签条按 env(titlebar-area-*) 定位，空白区拖拽移动窗口。 */
+      "html[data-ctb-mode='web'] .dsh-ctb-bar { right: 8px; }",
+      "html[data-ctb-mode='web'] .dsh-ctb-tabs { right: 252px; }",
+      "html[data-ctb-mode='wco'] .dsh-ctb-bar {",
+      '  right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);',
+      '}',
+      "html[data-ctb-mode='wco'] .dsh-ctb-tabs {",
+      '  right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 252px);',
+      '}',
+      /* WCO：空白区域可拖动窗口，交互子元素排除拖拽。 */
+      "html[data-ctb-mode='wco'] .dsh-ctb-bar,",
+      "html[data-ctb-mode='wco'] .dsh-ctb-tabs {",
+      '  -webkit-app-region: drag;',
+      '}',
+      "html[data-ctb-mode='wco'] .dsh-ctb-bar button,",
+      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-wsbtn,",
+      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tabgroup,",
+      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tablist,",
+      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tablist * {",
+      '  -webkit-app-region: no-drag;',
+      '}',
+      /* 浏览器 F11 全屏：官方清掉顶带让位，控件条/标签条同步隐藏（沉浸）。 */
+      "html[data-ctb-mode='web'][data-fullscreen] .dsh-ctb-bar,",
+      "html[data-ctb-mode='web'][data-fullscreen] .dsh-ctb-tabs,",
+      "html[data-ctb-mode='wco'][data-fullscreen] .dsh-ctb-bar,",
+      "html[data-ctb-mode='wco'][data-fullscreen] .dsh-ctb-tabs {",
+      '  display: none;',
+      '}',
     ].join('\n')
     return { CSS }
   },
