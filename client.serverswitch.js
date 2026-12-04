@@ -565,12 +565,12 @@
       formEl = form
       const field = (forWhat, label, inner) => '<div class="fl" data-for="' + forWhat + '"><label>' + label + '</label>' + inner + '</div>'
       form.innerHTML =
-        field('common', L('名称', 'Name'), '<input name="label" type="text" maxlength="60" placeholder="' + L('公司207 / 本机1673', 'Office 207') + '" />')
-        + field('common', L('地址', 'Address'), '<input name="url" type="text" placeholder="10.168.1.207:3080" />')
+        field('common', L('名称', 'Name'), '<input name="label" type="text" maxlength="60" placeholder="' + L('如：办公室服务器', 'e.g. Office server') + '" />')
+        + field('common', L('地址', 'Address'), '<input name="url" type="text" placeholder="192.168.1.10:3080" />')
         + field('manual', L('key', 'Key'), '<input name="token" type="text" autocomplete="off" spellcheck="false" placeholder="" />')
         + field('common', L('key 来源', 'Key source'),
           '<select name="type"><option value="manual">' + L('手动粘贴', 'Manual paste') + '</option><option value="logfile">' + L('本机日志文件', 'Local log file') + '</option></select>')
-        + field('logfile', L('日志路径', 'Log path'), '<input name="path" type="text" placeholder="~/.dsh/scripts/dsh-web-pgy-last.log" />')
+        + field('logfile', L('日志路径', 'Log path'), '<input name="path" type="text" placeholder="~/.dsh/scripts/dsh-web-xxx.log" />')
         + field('logfile', L('提取正则', 'Extract regex'), '<input name="pattern" type="text" placeholder="token=([A-Za-z0-9_\\-]+)" />')
         + '<div class="fl row"><button type="submit">' + L('保存', 'Save') + '</button><button type="button" class="cancel">' + L('取消', 'Cancel') + '</button></div>'
       form.addEventListener('submit', (event) => { void saveForm(event) })

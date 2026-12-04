@@ -33,9 +33,9 @@ const close = (server) => new Promise(resolve => server.close(() => resolve()))
 /* ── 1. extractToken ──────────────────────────────────────────────── */
 {
   const log = [
-    'dsh web listening at http://172.16.2.155:1673/?token=' + 'a'.repeat(43),
+    'dsh web listening at http://192.0.2.50:1673/?token=' + 'a'.repeat(43),
     'some other line',
-    'dsh web listening at http://172.16.2.155:1673/?token=' + 'b'.repeat(43),
+    'dsh web listening at http://192.0.2.50:1673/?token=' + 'b'.repeat(43),
   ].join('\n')
   assert.equal(extractToken(log), 'b'.repeat(43), '多匹配取最后一次（实例重启后日志里最新 token）')
   assert.equal(extractToken('nothing here'), undefined)
@@ -48,8 +48,8 @@ const close = (server) => new Promise(resolve => server.close(() => resolve()))
 
 /* ── 2. normalizeBaseUrl ──────────────────────────────────────────── */
 {
-  assert.equal(normalizeBaseUrl('10.168.1.207:3080')?.href, 'http://10.168.1.207:3080/')
-  assert.equal(normalizeBaseUrl('http://dixon.liuding.xin:1673/?token=xyz#/x')?.href, 'http://dixon.liuding.xin:1673/')
+  assert.equal(normalizeBaseUrl('192.0.2.10:3080')?.href, 'http://192.0.2.10:3080/')
+  assert.equal(normalizeBaseUrl('http://example.com:1673/?token=xyz#/x')?.href, 'http://example.com:1673/')
   assert.equal(normalizeBaseUrl('https://example.com')?.href, 'https://example.com/', '无端口的裸地址按默认端口接受')
   assert.equal(normalizeBaseUrl('ftp://x/'), undefined, '非 http(s) 拒绝')
   assert.equal(normalizeBaseUrl('http://u:p@h/'), undefined, '带凭据拒绝')
@@ -61,17 +61,17 @@ const close = (server) => new Promise(resolve => server.close(() => resolve()))
 /* ── 3. normalizeServerEntry ──────────────────────────────────────── */
 {
   const used = new Set()
-  const a = normalizeServerEntry({ label: '公司207', url: '10.168.1.207:3080', token: 'k'.repeat(43) }, undefined, used)
-  assert.equal(a.url, 'http://10.168.1.207:3080')
-  assert.equal(a.label, '公司207')
+  const a = normalizeServerEntry({ label: '测试服务器', url: '192.0.2.10:3080', token: 'k'.repeat(43) }, undefined, used)
+  assert.equal(a.url, 'http://192.0.2.10:3080')
+  assert.equal(a.label, '测试服务器')
   assert.equal(a.token, 'k'.repeat(43))
   assert.equal(a.tokenSource.type, 'manual')
-  assert.ok(/^ss-10-168-1-207-3080/.test(a.id), 'id 由地址生成：' + String(a.id))
+  assert.ok(/^ss-192-0-2-10-3080/.test(a.id), 'id 由地址生成：' + String(a.id))
 
   /* token 三态：省略 = 保留；null = 清除；新值 = 覆盖。（used 传空集：
      真实 PUT 流程里 id 由条目自己首先占位，不存在“自己占自己”的情况。） */
   const existing = new Map([[a.id, a]])
-  const kept = normalizeServerEntry({ id: a.id, label: '公司207', url: a.url, tokenSource: { type: 'manual' } }, existing, new Set())
+  const kept = normalizeServerEntry({ id: a.id, label: '测试服务器', url: a.url, tokenSource: { type: 'manual' } }, existing, new Set())
   assert.equal(kept.token, 'k'.repeat(43), '省略 token 键 → 保留')
   const cleared = normalizeServerEntry({ id: a.id, url: a.url, tokenSource: { type: 'manual' }, token: null }, existing, new Set())
   assert.equal(cleared.token, undefined, '显式 null → 清除')
@@ -161,7 +161,7 @@ const close = (server) => new Promise(resolve => server.close(() => resolve()))
   const dir = mkdtempSync(join(tmpdir(), 'dsh-ss-'))
   try {
     const file = join(dir, 'server-switcher.json')
-    const entry = normalizeServerEntry({ label: '公司207', url: '10.168.1.207:3080', token: 'k'.repeat(43) }, undefined, new Set())
+    const entry = normalizeServerEntry({ label: '测试服务器', url: '192.0.2.10:3080', token: 'k'.repeat(43) }, undefined, new Set())
     await writeServerState({ version: 1, servers: [entry] }, file)
     assert.deepEqual(readServerState(file).servers, [entry], '写后读回一致')
     writeFileSync(file, '{ corrupted', 'utf8')
@@ -243,7 +243,7 @@ try {
   /* PUT 保存一条 manual 条目 → GET 回读（打码预览）。 */
   const res2 = fakeRes()
   await routes.get('/titlebar-tools/server-switcher')(fakeReq('PUT', '/', JSON.stringify({
-    servers: [{ label: '公司207', url: '10.168.1.207:3080', token: 'z'.repeat(43) }],
+    servers: [{ label: '测试服务器', url: '192.0.2.10:3080', token: 'z'.repeat(43) }],
   })), res2)
   assert.equal(JSON.parse(res2.body).saved, 1)
   const res3 = fakeRes()
@@ -269,7 +269,7 @@ try {
   const res6 = fakeRes()
   await routes.get('/titlebar-tools/server-switcher/preflight')(fakeReq('GET', '/preflight?id=local'), res6)
   assert.equal(JSON.parse(res6.body).ok, true)
-  /* 把 207 条目临时指到本地服务再预检（经真实文件读写）。 */
+  /* 把该条目临时指到本地服务再预检（经真实文件读写）。 */
   const entry = readServerState().servers[0]
   await writeServerState({ version: 1, servers: [{ ...entry, url: 'http://127.0.0.1:' + String(port) }] })
   const res7 = fakeRes()
