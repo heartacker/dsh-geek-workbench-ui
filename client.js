@@ -2185,22 +2185,40 @@
           const collectConversationTurns = () => {
             const scrollEl = document.querySelector('[data-conversation-scroll]')
             if (scrollEl === null) return []
-            /* 兼容不同消息容器结构：优先按 data-message-role / data-turn / article，回退到直接子块 */
-            let blocks = [...scrollEl.querySelectorAll('[data-message-role], [data-turn-id], [data-role]')]
-            if (blocks.length === 0) {
-              const chatRoot = scrollEl.querySelector('[data-conversation-content]') ?? scrollEl
-              blocks = [...chatRoot.children].filter(el => !el.hasAttribute('data-composer-seat') && (el.textContent ?? '').trim().length > 0)
-            }
+            /* 官方 chat flow 行（只认 data 属性——官方构建的 class 名带哈希不可依赖）：
+               user / steering = 用户输入（大纲父节点，导出记「用户」）；
+               assistant-step 的 response 分区 = AI 结论文本（记「助手」）；
+               工具组行（data-chat-group-key）与其余 flow 行 = 过程子节点；
+               turn-process（「工作了 X」折叠钮）/ turn-tail（操作行）/
+               reasoning 分区（推理归官方过程折叠）跳过。
+               textContent 而非 innerText：display:none 的官方折叠行也有全文，
+               且避免逐行强制回流。 */
+            const rows = [...scrollEl.querySelectorAll('[data-chat-flow-kind], [data-chat-group-key]')]
             const turns = []
-            for (const el of blocks) {
+            for (const el of rows) {
               if (el.closest('[data-composer-seat]') !== null) continue
-              const role = el.getAttribute('data-message-role') || el.getAttribute('data-role') || ''
-              const text = (el.innerText || el.textContent || '').trim()
+              const kind = el.getAttribute('data-chat-flow-kind') ?? ''
+              const part = el.getAttribute('data-chat-group-part') ?? ''
+              if (kind === 'turn-process' || kind === 'turn-tail') continue
+              if (kind === 'assistant-step' && part === 'reasoning') continue
+              const text = (el.textContent ?? '').trim()
               if (text.length === 0) continue
+              const role = kind === 'user' || kind === 'steering' ? 'user'
+                : kind === 'assistant-step' ? 'assistant' : ''
               const hasCode = el.querySelector('pre, code') !== null
               turns.push({ el, role, text, hasCode })
             }
-            return turns
+            if (turns.length > 0) return turns
+            /* 回退：非 chat 目标（无 flow 标注）沿用直接子块扫描。 */
+            const chatRoot = scrollEl.querySelector('[data-conversation-content]') ?? scrollEl
+            const blocks = [...chatRoot.children]
+              .filter(el => !el.hasAttribute('data-composer-seat') && (el.textContent ?? '').trim().length > 0)
+            return blocks.map(el => ({
+              el,
+              role: '',
+              text: (el.textContent ?? '').trim(),
+              hasCode: el.querySelector('pre, code') !== null,
+            }))
           }
           const exportConversationMarkdown = () => {
             const turns = collectConversationTurns()
