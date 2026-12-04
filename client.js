@@ -1768,9 +1768,13 @@
               }
             }
           }
-          document.addEventListener('visibilitychange', scheduleRenderTabs)
+          /* 浏览器下官方 DocumentTitle 组件可能在面板态覆写 document.title
+             （只留产品名）；回到窗口/标签页时顺手重同步，任务栏标题与
+             当前会话保持一致（桌面壳行为）。 */
+          const onWinFocusTabs = () => { scheduleRenderTabs(); syncWinTitle() }
+          document.addEventListener('visibilitychange', onWinFocusTabs)
           window.addEventListener('blur', scheduleRenderTabs)
-          window.addEventListener('focus', scheduleRenderTabs)
+          window.addEventListener('focus', onWinFocusTabs)
           let stopTabsWorkspaces
           try {
             const workspaces = ctx.get('workspaces')
@@ -1788,6 +1792,10 @@
              wsButton 紧贴侧栏右缘靠右对齐；侧栏折叠或过窄时紧跟官方标题菜单右侧。 */
           let observedSidebar = null
           const findSidebarEl = () => {
+            /* 官方侧栏列：哈希前缀 + 语义后缀 sidebarCol（本插件既有的
+               logoRow 同款策略），aside / logoRow 父级作旧版兜底。 */
+            const col = document.querySelector('[class*="sidebarCol"]')
+            if (col !== null) return col
             const aside = document.querySelector('aside')
             if (aside !== null) return aside
             const logo = document.querySelector('[class*="logoRow"]')
@@ -1796,29 +1804,39 @@
           const sidebarResizeObserver = new ResizeObserver(() => { placeTabs() })
           const placeTabs = () => {
             if (mode !== 'desktop') {
-              /* 浏览器 / PWA：无官方 Windows 菜单锚点——标签条左缘贴主内容区
-                 左缘（侧栏展开时越过卡片圆角 +16；收起时贴官方
-                 --dsh-windows-menu-start 让位侧栏开关/新建按钮），右缘由 CSS
-                 按模式预留控件条宽度（web 252px / wco env(titlebar-area-*)）。 */
-              let left = 56
-              if (!leftCollapsed()) {
-                const sidebarEl = findSidebarEl()
-                if (sidebarEl !== null) {
-                  if (observedSidebar !== sidebarEl) {
-                    if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
-                    sidebarResizeObserver.observe(sidebarEl)
-                    observedSidebar = sidebarEl
-                  }
-                  const sRect = sidebarEl.getBoundingClientRect()
-                  if (sRect.width > 0) left = Math.round(sRect.right) + 16
-                }
-              } else {
+              /* 浏览器 / PWA：无官方 Windows 菜单锚点。对齐策略与桌面版一致：
+                 侧栏展开 → 首个 tab 左缘贴主内容区左缘（越过卡片圆角 +16），
+                 wsButton 右缘紧贴侧栏右缘（随侧栏宽度联动滑动）；侧栏折叠 →
+                 贴官方 --dsh-windows-menu-start 让位侧栏开关/新建按钮。
+                 侧栏尚未渲染时返回 false 交给重试循环（400ms × 8s），
+                 避免 SPA 首帧拿到 null 就把标签条钉死在初始位置。 */
+              let menuLeft = 56
+              try {
                 const raw = getComputedStyle(document.documentElement)
                   .getPropertyValue('--dsh-windows-menu-start').trim()
-                left = (parseFloat(raw) || 48) + 8
+                menuLeft = (parseFloat(raw) || 48) + 8
+              } catch { /* 忽略 */ }
+              if (!leftCollapsed()) {
+                const sidebarEl = findSidebarEl()
+                if (sidebarEl === null) return false /* 未渲染 → 重试 */
+                if (observedSidebar !== sidebarEl) {
+                  if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
+                  sidebarResizeObserver.observe(sidebarEl)
+                  observedSidebar = sidebarEl
+                }
+                const sRect = sidebarEl.getBoundingClientRect()
+                if (sRect.width > 0) {
+                  const tabAnchorLeft = Math.round(sRect.right) + 16
+                  const availWs = Math.max(80, tabAnchorLeft - menuLeft - 8)
+                  wsButton.style.maxWidth = availWs + 'px'
+                  const wsSpan = (wsButton.offsetWidth || 120) + 8
+                  const alignedLeft = tabAnchorLeft - wsSpan
+                  tabsStrip.style.left = Math.max(menuLeft, alignedLeft) + 'px'
+                  return true
+                }
               }
-              wsButton.style.maxWidth = '180px'
-              tabsStrip.style.left = Math.max(8, left) + 'px'
+              wsButton.style.maxWidth = '140px'
+              tabsStrip.style.left = menuLeft + 'px'
               return true
             }
             const host = document.querySelector('[data-windows-menu]')
@@ -2445,9 +2463,9 @@
             if (typeof stopTabsWorkspaces === 'function') stopTabsWorkspaces()
             if (renderTabsRaf !== 0) { cancelAnimationFrame(renderTabsRaf); renderTabsRaf = 0 }
             tabNodes.clear()
-            document.removeEventListener('visibilitychange', scheduleRenderTabs)
+            document.removeEventListener('visibilitychange', onWinFocusTabs)
             window.removeEventListener('blur', scheduleRenderTabs)
-            window.removeEventListener('focus', scheduleRenderTabs)
+            window.removeEventListener('focus', onWinFocusTabs)
             if (typeof stopTabsStatus === 'function') stopTabsStatus()
             if (tabsRetry !== undefined) clearInterval(tabsRetry)
             if (tabsRetryStop !== undefined) clearTimeout(tabsRetryStop)
