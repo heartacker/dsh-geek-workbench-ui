@@ -2,7 +2,7 @@
  * Client half of dsh-geek-workbench-ui — 标题栏工作台。
  *
  * 职责：
- * 1. 控件条：标题栏右侧 [左栏][右栏][手机访问][主题][菜单]，fixed + no-drag，
+ * 1. 控件条：标题栏右侧 [左栏][右栏][手机访问][主题][菜单][⚙设置]，fixed + no-drag，
  *    与 preload 标题菜单同规范。
  * 2. 会话 Tab 条 + 工作区下拉 + 监控面板 + 通知闭环 + Ctrl+Tab 快速切换器 + 输入历史。
  * 3. 下拉菜单：导航（ctx.layout：selectPanel/toggleSidebar）+ 外观（ctx.theme：
@@ -495,6 +495,7 @@
           const sections = [
             { label: '导航', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
+              { text: '设置中心（标题栏显隐 / 排序）', run: () => { toggleSettings() } },
               { text: '对话轮次大纲（Ctrl+Shift+O）', run: () => { toggleOutlineDrawer() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', run: () => { openSnippetModal() } },
               { text: '跳到下一个待交互 / 未读（Alt+N）', run: () => { jumpNextAttention() } },
@@ -1909,6 +1910,7 @@
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             const commands = [
               { title: '打开 / 收起对话轮次大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutlineDrawer() },
+              { title: '设置中心：标题栏控件显隐 / 排序', hint: '外观', run: () => toggleSettings() },
               { title: '导出当前对话为 Markdown (.md)', hint: '导出', run: () => exportConversationMarkdown() },
               { title: '复制最后一条完整回答', hint: '导出', run: () => copyLastReply() },
               { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', run: () => jumpNextAttention() },
@@ -2216,7 +2218,153 @@
           document.body.appendChild(outlineHandle)
           document.body.appendChild(outlineDrawer)
 
-          bar.append(sidebarLeftButton, sidebarRightButton, shareButton, themeButton, menuButton, bellButton)
+          /* ---- 设置中心：标题栏控件显隐 + 排序 ----
+             控件条右端 ⚙ 呼出，☰ 菜单 / Ctrl+Shift+P 也可打开；配置存
+             localStorage（dsh-ctb-strip：hidden + order），无效/未配置回退
+             全量默认——就算把 ⚙ 和 ☰ 都藏起来，命令面板仍能找回，绝不锁死。 */
+          const SLIDERS_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4.2h5.4M10.9 4.2H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="9.1" cy="4.2" r="1.7" stroke="currentColor" stroke-width="1.3"/><path d="M2 8h1.2M6.7 8H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="4.9" cy="8" r="1.7" stroke="currentColor" stroke-width="1.3"/><path d="M2 11.8h7.2M12.7 11.8H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="10.9" cy="11.8" r="1.7" stroke="currentColor" stroke-width="1.3"/></svg>'
+          const settingsButton = document.createElement('button')
+          settingsButton.type = 'button'
+          settingsButton.innerHTML = SLIDERS_SVG
+          settingsButton.title = '设置中心（标题栏显隐 / 排序）'
+          settingsButton.setAttribute('aria-haspopup', 'dialog')
+          settingsButton.setAttribute('aria-expanded', 'false')
+          const stripControls = [
+            { id: 'sidebar-left', label: '左侧栏开关', icon: PANEL_LEFT_SVG, el: sidebarLeftButton },
+            { id: 'sidebar-right', label: '右侧栏开关', icon: PANEL_RIGHT_SVG, el: sidebarRightButton },
+            { id: 'mobile', label: '手机访问', icon: SHARE_WIFI_SVG, el: shareButton },
+            { id: 'theme', label: '主题切换', icon: THEME_SUN_SVG, el: themeButton },
+            { id: 'menu', label: '菜单', icon: MENU_SVG, el: menuButton },
+            { id: 'bell', label: '通知中心', icon: BELL_SVG, el: bellButton },
+            { id: 'settings', label: '设置中心', icon: SLIDERS_SVG, el: settingsButton },
+          ]
+          const STRIP_KEY = 'dsh-ctb-strip'
+          const loadStripConfig = () => {
+            try {
+              const raw = JSON.parse(localStorage.getItem(STRIP_KEY) || 'null')
+              if (raw === null || typeof raw !== 'object') return null
+              const hidden = Array.isArray(raw.hidden) ? raw.hidden.filter(x => typeof x === 'string') : []
+              const order = Array.isArray(raw.order) ? raw.order.filter(x => typeof x === 'string') : []
+              if (hidden.length === 0 && order.length === 0) return null
+              return { hidden, order }
+            } catch { return null }
+          }
+          const savedStrip = loadStripConfig()
+          const stripIds = stripControls.map(c => c.id)
+          let stripHidden = new Set(savedStrip !== null ? savedStrip.hidden.filter(id => stripIds.includes(id)) : [])
+          let stripOrder = []
+          if (savedStrip !== null) for (const id of savedStrip.order) if (stripIds.includes(id) && !stripOrder.includes(id)) stripOrder.push(id)
+          for (const id of stripIds) if (!stripOrder.includes(id)) stripOrder.push(id)
+          const stripControlOf = (id) => stripControls.find(c => c.id === id)
+          const saveStripConfig = () => {
+            try { localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: [...stripHidden], order: stripOrder })) } catch { /* 忽略 */ }
+          }
+          /* 按清单渲染控件条：data-ctb-hidden 控制显隐，appendChild 顺序即条内顺序。 */
+          const applyStripLayout = () => {
+            for (const c of stripControls) {
+              if (stripHidden.has(c.id)) c.el.setAttribute('data-ctb-hidden', '')
+              else c.el.removeAttribute('data-ctb-hidden')
+            }
+            for (const id of stripOrder) {
+              const c = stripControlOf(id)
+              if (c !== undefined) bar.appendChild(c.el)
+            }
+          }
+          /* ---- 设置中心弹层 ---- */
+          const settingsPanel = document.createElement('div')
+          settingsPanel.className = 'dsh-ctb-settings'
+          settingsPanel.setAttribute('role', 'dialog')
+          settingsPanel.hidden = true
+          settingsPanel.innerHTML = [
+            '<div class="label">设置中心 · 标题栏控件</div>',
+            '<div class="slist"></div>',
+            '<div class="sfoot">',
+            '  <span class="hint">勾选 = 显示 · ↑↓ = 排序 · Ctrl+Shift+P 可找回</span>',
+            '  <button type="button" class="reset">恢复默认</button>',
+            '</div>',
+          ].join('')
+          const settingsList = settingsPanel.querySelector('.slist')
+          const renderSettingsRows = () => {
+            settingsList.replaceChildren()
+            stripOrder.forEach((id, idx) => {
+              const c = stripControlOf(id)
+              if (c === undefined) return
+              const row = document.createElement('div')
+              row.className = 'srow'
+              const main = document.createElement('button')
+              main.type = 'button'
+              main.className = 'smain'
+              if (!stripHidden.has(id)) main.setAttribute('data-on', '')
+              const check = document.createElement('span')
+              check.className = 'check'
+              check.textContent = '✓'
+              const icon = document.createElement('span')
+              icon.className = 'sicon'
+              icon.innerHTML = c.icon
+              const label = document.createElement('span')
+              label.className = 'slabel'
+              label.textContent = c.label
+              main.append(check, icon, label)
+              main.addEventListener('click', () => {
+                if (stripHidden.has(id)) stripHidden.delete(id)
+                else stripHidden.add(id)
+                saveStripConfig()
+                applyStripLayout()
+                renderSettingsRows()
+              })
+              const ordButton = (text, title, delta) => {
+                const b = document.createElement('button')
+                b.type = 'button'
+                b.className = 'sord'
+                b.textContent = text
+                b.title = title
+                b.disabled = (delta < 0 && idx === 0) || (delta > 0 && idx === stripOrder.length - 1)
+                b.addEventListener('click', () => {
+                  const at = stripOrder.indexOf(id)
+                  const to = at + delta
+                  if (at < 0 || to < 0 || to >= stripOrder.length) return
+                  stripOrder.splice(to, 0, stripOrder.splice(at, 1)[0])
+                  saveStripConfig()
+                  applyStripLayout()
+                  renderSettingsRows()
+                })
+                return b
+              }
+              row.append(main, ordButton('↑', '上移', -1), ordButton('↓', '下移', 1))
+              settingsList.appendChild(row)
+            })
+          }
+          settingsPanel.querySelector('.reset').addEventListener('click', () => {
+            stripHidden = new Set()
+            stripOrder = stripIds.slice()
+            try { localStorage.removeItem(STRIP_KEY) } catch { /* 忽略 */ }
+            applyStripLayout()
+            renderSettingsRows()
+          })
+          const closeSettings = () => {
+            settingsPanel.hidden = true
+            settingsButton.setAttribute('aria-expanded', 'false')
+          }
+          const toggleSettings = () => {
+            closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            settingsPanel.hidden = !settingsPanel.hidden
+            settingsButton.setAttribute('aria-expanded', settingsPanel.hidden ? 'false' : 'true')
+            if (!settingsPanel.hidden) {
+              renderSettingsRows()
+              const rect = settingsButton.getBoundingClientRect()
+              const width = settingsPanel.getBoundingClientRect().width
+              if (rect.width === 0) {
+                /* ⚙ 被隐藏时经命令面板打开：居中展示，保住找回入口。 */
+                settingsPanel.style.left = Math.max(8, Math.round((window.innerWidth - width) / 2)) + 'px'
+                settingsPanel.style.top = '48px'
+              } else {
+                settingsPanel.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px'
+                settingsPanel.style.top = Math.ceil(rect.bottom + 4) + 'px'
+              }
+            }
+          }
+          settingsButton.addEventListener('click', toggleSettings)
+          applyStripLayout()
 
           /* 点外部 / Esc 关闭菜单。 */
           const onPointerDown = (event) => {
@@ -2224,13 +2372,14 @@
             if (!menu.hidden && !bar.contains(event.target) && !menu.contains(event.target)) closeMenu()
             if (!monitorPanel.hidden && !bar.contains(event.target) && !monitorPanel.contains(event.target)) closeMonitor()
             if (!sharePanel.hidden && !bar.contains(event.target) && !sharePanel.contains(event.target)) closeShare()
+            if (!settingsPanel.hidden && !bar.contains(event.target) && !settingsPanel.contains(event.target)) closeSettings()
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
             if (!tabCtxMenu.hidden && !tabCtxMenu.contains(event.target)) closeTabCtxMenu()
             if (!outlineDrawer.hidden && !outlineDrawer.contains(event.target) && !outlineHandle.contains(event.target)) closeOutlineDrawer()
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); closeOutlineDrawer(); closeModal(); return }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); closeOutlineDrawer(); closeModal(); return }
             if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
               event.preventDefault()
               jumpNextAttention()
@@ -2268,6 +2417,7 @@
           document.body.appendChild(menu)
           document.body.appendChild(wsMenu)
           document.body.appendChild(sharePanel)
+          document.body.appendChild(settingsPanel)
           document.body.appendChild(monitorPanel)
 
 
@@ -2328,6 +2478,7 @@
             bar.remove()
             menu.remove()
             sharePanel.remove()
+            settingsPanel.remove()
             monitorPanel.remove()
             element.remove()
             if (manifestLink !== null) manifestLink.remove()
