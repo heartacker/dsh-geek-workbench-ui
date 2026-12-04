@@ -2220,9 +2220,11 @@
           }
 
           /* ---- 对话大纲（左缘「大纲」栏：悬停速览 / 点击常驻 + Ctrl+Shift+O）----
-             把手贴聊天列左缘、面板紧随其右：折叠态悬停即浮出速览（移开自动收回），
-             点击把手 / Ctrl+Shift+O 常驻展开。两级树：用户消息为父节点（可折叠），
-             其后回答/工具轮挂为子节点；首条用户消息之前的轮次作顶层条目。 */
+             把手贴聊天列左缘：折叠态悬停即浮出速览（移开自动收回），点击把手 /
+             Ctrl+Shift+O 常驻展开。展开的面板全高、贴聊天列左缘（盖住把手位置），
+             头部按钮语境化——速览态「常驻」固定、常驻态 « 收起。两级树：用户消息
+             为父节点（可折叠），其后回答/工具轮挂为子节点；首条用户消息之前的
+             轮次作顶层条目。 */
           const outlineRail = document.createElement('button')
           outlineRail.type = 'button'
           outlineRail.className = 'dsh-ctb-outline-rail'
@@ -2339,17 +2341,26 @@
             renderOutlinePanel()
           })
           outlinePanel.querySelector('.ref-btn').addEventListener('click', renderOutlinePanel)
-          outlinePanel.querySelector('.mclear').addEventListener('click', () => setOutlinePinned(false))
-          /* 贴着聊天列左缘（把手 22px + 4px 间距 + 面板）：左栏开合 / 窗口缩放时跟随。 */
+          const outlineToggleBtn = outlinePanel.querySelector('.mclear')
+          outlineToggleBtn.addEventListener('click', toggleOutline)
+          /* 面板全高贴聊天列左缘（顶到滚动区顶、底到窗口底），把手只在收起态露出：
+             左栏开合 / 窗口缩放 / 聊天宽度切换时跟随。 */
           const syncOutlinePlace = () => {
             let railLeft = 10
+            let panelLeft = 8
+            let panelTop = 56
             const scrollEl = document.querySelector('[data-conversation-scroll]')
             if (scrollEl !== null) {
               const rect = scrollEl.getBoundingClientRect()
-              if (rect.width > 0) railLeft = Math.max(6, Math.round(rect.left + 6))
+              if (rect.width > 0) {
+                railLeft = Math.max(6, Math.round(rect.left + 6))
+                panelLeft = Math.max(0, Math.round(rect.left))
+                panelTop = Math.max(0, Math.round(rect.top))
+              }
             }
             outlineRail.style.left = railLeft + 'px'
-            outlinePanel.style.left = (railLeft + 26) + 'px'
+            outlinePanel.style.left = panelLeft + 'px'
+            outlinePanel.style.top = panelTop + 'px'
           }
           let outlineResizeObserver = null
           const trackOutlinePlace = () => {
@@ -2365,7 +2376,13 @@
             const visible = outlinePinned || outlinePeek
             outlinePanel.hidden = !visible
             outlinePanel.toggleAttribute('data-peek', outlinePeek && !outlinePinned)
+            /* 面板盖住把手位置：展开时把手隐身，收起即复位（悬停区域随之换成面板）。 */
+            outlineRail.style.visibility = visible ? 'hidden' : ''
             outlineRail.toggleAttribute('data-on', outlinePinned)
+            /* 头部按钮语境化：速览态 = 「常驻」一键固定；常驻态 = « 收起。 */
+            if (outlinePeek && !outlinePinned) { outlineToggleBtn.textContent = '常驻'; outlineToggleBtn.title = '固定为常驻面板' }
+            else { outlineToggleBtn.textContent = '«'; outlineToggleBtn.title = '收起（Esc）' }
+            outlineToggleBtn.toggleAttribute('data-pin', outlinePeek && !outlinePinned)
             if (visible) { trackOutlinePlace(); renderOutlinePanel() }
           }
           const setOutlinePinned = (on) => {
