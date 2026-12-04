@@ -497,7 +497,7 @@
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
               { text: '快速切换器（Ctrl+Tab · 浏览器 Ctrl+`）', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { text: '设置中心（标题栏显隐 / 排序）', run: () => { toggleSettings() } },
-              { text: '对话轮次大纲（Ctrl+Shift+O）', run: () => { toggleOutlineDrawer() } },
+              { text: '对话大纲（Ctrl+Shift+O）', run: () => { toggleOutline() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', run: () => { openSnippetModal() } },
               { text: '跳到下一个待交互 / 未读（Alt+N）', run: () => { jumpNextAttention() } },
               { text: '导出当前对话为 Markdown', run: () => { exportConversationMarkdown() } },
@@ -1958,7 +1958,7 @@
             closeModal()
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             const commands = [
-              { title: '打开 / 收起对话轮次大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutlineDrawer() },
+              { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutline() },
               { title: '设置中心：标题栏控件显隐 / 排序', hint: '外观', run: () => toggleSettings() },
               { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { title: '导出当前对话为 Markdown (.md)', hint: '导出', run: () => exportConversationMarkdown() },
@@ -2136,7 +2136,7 @@
             input.focus()
           }
 
-          /* ---- 可展开对话轮次大纲（Ctrl+Shift+O + 右侧悬浮把手）& 会话快照导出 ---- */
+          /* ---- 对话轮次收集与快照导出（大纲 / 导出 / 复制共用） ---- */
           const collectConversationTurns = () => {
             const scrollEl = document.querySelector('[data-conversation-scroll]')
             if (scrollEl === null) return []
@@ -2193,80 +2193,193 @@
             }
           }
 
-          const outlineHandle = document.createElement('button')
-          outlineHandle.type = 'button'
-          outlineHandle.className = 'dsh-ctb-outline-tab'
-          outlineHandle.title = '展开对话轮次大纲（Ctrl+Shift+O）'
-          outlineHandle.innerHTML = '<span>目</span><span>录</span>'
-          const outlineDrawer = document.createElement('div')
-          outlineDrawer.className = 'dsh-ctb-outline-drawer'
-          outlineDrawer.hidden = true
+          /* ---- 对话大纲（左缘「大纲」栏：悬停速览 / 点击常驻 + Ctrl+Shift+O）----
+             把手贴聊天列左缘、面板紧随其右：折叠态悬停即浮出速览（移开自动收回），
+             点击把手 / Ctrl+Shift+O 常驻展开。两级树：用户消息为父节点（可折叠），
+             其后回答/工具轮挂为子节点；首条用户消息之前的轮次作顶层条目。 */
+          const outlineRail = document.createElement('button')
+          outlineRail.type = 'button'
+          outlineRail.className = 'dsh-ctb-outline-rail'
+          outlineRail.title = '对话大纲（Ctrl+Shift+O）：悬停速览，点击常驻开关'
+          outlineRail.innerHTML = '<span>大</span><span>纲</span>'
+          const outlinePanel = document.createElement('div')
+          outlinePanel.className = 'dsh-ctb-outline-panel'
+          outlinePanel.hidden = true
+          let outlinePinned = false
+          let outlinePeek = false
           let outlineCodeOnly = false
           let outlineQuery = ''
-          const closeOutlineDrawer = () => { outlineDrawer.hidden = true }
-          const renderOutlineDrawer = () => {
-            if (outlineDrawer.hidden) return
-            const turns = collectConversationTurns()
-            const listEl = outlineDrawer.querySelector('.dsh-ctb-outline-list')
+          /* 折叠状态只记内存（WeakSet 挂在轮次元素上）：换会话 / 重载即恢复全展开。 */
+          const outlineCollapsed = new WeakSet()
+          const outlinePreview = (text, n) => text.replace(/\s+/g, ' ').slice(0, n)
+          const renderOutlinePanel = () => {
+            if (outlinePanel.hidden) return
+            const listEl = outlinePanel.querySelector('.dsh-ctb-outline-list')
             if (listEl === null) return
+            const groups = []
+            for (const t of collectConversationTurns()) {
+              const last = groups[groups.length - 1]
+              if (t.role === 'user') groups.push({ head: t, children: [] })
+              else if (last !== undefined) last.children.push(t)
+              else groups.push({ head: null, children: [t] })
+            }
             listEl.replaceChildren()
-            const filtered = turns.filter(t => {
-              if (outlineCodeOnly && !t.hasCode) return false
-              if (outlineQuery !== '' && !matchQuery(t.text, outlineQuery)) return false
-              return true
-            })
-            if (filtered.length === 0) {
+            const filtering = outlineQuery !== '' || outlineCodeOnly
+            const match = t => (!outlineCodeOnly || t.hasCode) && (outlineQuery === '' || matchQuery(t.text, outlineQuery))
+            const gotoTurn = (t) => {
+              t.el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              const prevOutline = t.el.style.outline
+              t.el.style.outline = '1.5px solid var(--dsw-alias-state-business-primary)'
+              setTimeout(() => { t.el.style.outline = prevOutline }, 1200)
+              /* 速览模式点完即收；常驻模式保持展开继续浏览。 */
+              if (!outlinePinned) { outlinePeek = false; applyOutlineOpen() }
+            }
+            let userNo = 0
+            let shown = 0
+            for (const g of groups) {
+              if (g.head !== null) userNo += 1
+              const headHit = g.head !== null && match(g.head)
+              const kidHits = g.children.filter(match)
+              if (filtering && !headHit && kidHits.length === 0) continue
+              shown += 1
+              const expanded = filtering ? true : (g.head === null || !outlineCollapsed.has(g.head.el))
+              if (g.head !== null) {
+                const head = document.createElement('div')
+                head.className = 'dsh-ctb-outline-ghead'
+                head.setAttribute('role', 'button')
+                const caret = document.createElement('button')
+                caret.type = 'button'
+                caret.className = 'dsh-ctb-outline-caret'
+                caret.textContent = expanded ? '▾' : '▸'
+                caret.title = expanded ? '折叠该轮' : '展开该轮'
+                caret.addEventListener('click', (e) => {
+                  e.stopPropagation()
+                  if (outlineCollapsed.has(g.head.el)) outlineCollapsed.delete(g.head.el)
+                  else outlineCollapsed.add(g.head.el)
+                  renderOutlinePanel()
+                })
+                const num = document.createElement('span')
+                num.className = 'dsh-ctb-outline-idx'
+                num.textContent = '#' + String(userNo)
+                const txt = document.createElement('span')
+                txt.className = 'dsh-ctb-outline-txt'
+                txt.textContent = outlinePreview(g.head.text, 48)
+                head.append(caret, num, txt)
+                head.addEventListener('click', () => gotoTurn(g.head))
+                listEl.appendChild(head)
+              }
+              if (!expanded) continue
+              const kids = filtering ? kidHits : g.children
+              if (kids.length === 0) continue
+              const kidsWrap = document.createElement('div')
+              kidsWrap.className = 'dsh-ctb-outline-kids'
+              for (const t of kids) {
+                const btn = document.createElement('button')
+                btn.type = 'button'
+                btn.className = 'dsh-ctb-outline-item'
+                const dot = document.createElement('span')
+                dot.className = 'dsh-ctb-outline-bullet'
+                dot.textContent = '·'
+                const txt = document.createElement('span')
+                txt.className = 'dsh-ctb-outline-txt'
+                txt.textContent = outlinePreview(t.text, 64)
+                btn.append(dot, txt)
+                if (t.hasCode) {
+                  const badge = document.createElement('span')
+                  badge.className = 'dsh-ctb-outline-code'
+                  badge.textContent = '</>'
+                  btn.appendChild(badge)
+                }
+                btn.addEventListener('click', () => gotoTurn(t))
+                kidsWrap.appendChild(btn)
+              }
+              listEl.appendChild(kidsWrap)
+            }
+            if (shown === 0) {
               const empty = document.createElement('div')
               empty.className = 'mempty'
               empty.style.cssText = 'font-size:12px;color:var(--dsw-alias-label-tertiary);text-align:center;padding:20px 8px;'
-              empty.textContent = turns.length === 0 ? '当前会话暂无轮次' : '无匹配轮次'
+              empty.textContent = groups.length === 0 ? '当前会话暂无轮次' : '无匹配轮次'
               listEl.appendChild(empty)
-              return
             }
-            filtered.forEach((t, idx) => {
-              const btn = document.createElement('button')
-              btn.type = 'button'
-              btn.className = 'dsh-ctb-outline-item'
-              const num = document.createElement('span')
-              num.className = 'dsh-ctb-outline-idx'
-              num.textContent = '#' + String(idx + 1)
-              const txt = document.createElement('span')
-              txt.className = 'dsh-ctb-outline-txt'
-              txt.textContent = t.text.replace(/\s+/g, ' ').slice(0, 80)
-              btn.append(num, txt)
-              if (t.hasCode) {
-                const badge = document.createElement('span')
-                badge.className = 'dsh-ctb-outline-code'
-                badge.textContent = '</>'
-                btn.appendChild(badge)
-              }
-              btn.addEventListener('click', () => {
-                t.el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                const prevOutline = t.el.style.outline
-                t.el.style.outline = '1.5px solid var(--dsw-alias-state-business-primary)'
-                setTimeout(() => { t.el.style.outline = prevOutline }, 1200)
-              })
-              listEl.appendChild(btn)
-            })
           }
-          outlineDrawer.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话轮次大纲</span><button type="button" class="mclear" title="关闭">✕</button></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤轮次（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
-          outlineDrawer.querySelector('.mclear').addEventListener('click', closeOutlineDrawer)
-          const outlineInput = outlineDrawer.querySelector('input')
-          const outlineCodeBtn = outlineDrawer.querySelector('.code-btn')
-          outlineInput.addEventListener('input', () => { outlineQuery = outlineInput.value; renderOutlineDrawer() })
+          outlinePanel.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话大纲</span><button type="button" class="mclear" title="收起（Esc）">«</button></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
+          const outlineInput = outlinePanel.querySelector('input')
+          const outlineCodeBtn = outlinePanel.querySelector('.code-btn')
+          outlineInput.addEventListener('input', () => { outlineQuery = outlineInput.value; renderOutlinePanel() })
           outlineCodeBtn.addEventListener('click', () => {
             outlineCodeOnly = !outlineCodeOnly
             outlineCodeBtn.toggleAttribute('data-on', outlineCodeOnly)
-            renderOutlineDrawer()
+            renderOutlinePanel()
           })
-          outlineDrawer.querySelector('.ref-btn').addEventListener('click', renderOutlineDrawer)
-          const toggleOutlineDrawer = () => {
-            outlineDrawer.hidden = !outlineDrawer.hidden
-            if (!outlineDrawer.hidden) { renderOutlineDrawer(); outlineInput.focus() }
+          outlinePanel.querySelector('.ref-btn').addEventListener('click', renderOutlinePanel)
+          outlinePanel.querySelector('.mclear').addEventListener('click', () => setOutlinePinned(false))
+          /* 贴着聊天列左缘（把手 22px + 4px 间距 + 面板）：左栏开合 / 窗口缩放时跟随。 */
+          const syncOutlinePlace = () => {
+            let railLeft = 10
+            const scrollEl = document.querySelector('[data-conversation-scroll]')
+            if (scrollEl !== null) {
+              const rect = scrollEl.getBoundingClientRect()
+              if (rect.width > 0) railLeft = Math.max(6, Math.round(rect.left + 6))
+            }
+            outlineRail.style.left = railLeft + 'px'
+            outlinePanel.style.left = (railLeft + 26) + 'px'
           }
-          outlineHandle.addEventListener('click', toggleOutlineDrawer)
-          document.body.appendChild(outlineHandle)
-          document.body.appendChild(outlineDrawer)
+          let outlineResizeObserver = null
+          const trackOutlinePlace = () => {
+            syncOutlinePlace()
+            try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
+            const scrollEl = document.querySelector('[data-conversation-scroll]')
+            if (scrollEl !== null && typeof ResizeObserver === 'function') {
+              outlineResizeObserver = new ResizeObserver(syncOutlinePlace)
+              outlineResizeObserver.observe(scrollEl)
+            }
+          }
+          const applyOutlineOpen = () => {
+            const visible = outlinePinned || outlinePeek
+            outlinePanel.hidden = !visible
+            outlinePanel.toggleAttribute('data-peek', outlinePeek && !outlinePinned)
+            outlineRail.toggleAttribute('data-on', outlinePinned)
+            if (visible) { trackOutlinePlace(); renderOutlinePanel() }
+          }
+          const setOutlinePinned = (on) => {
+            outlinePinned = on
+            outlinePeek = false
+            applyOutlineOpen()
+            if (on) outlineInput.focus()
+          }
+          const toggleOutline = () => setOutlinePinned(!outlinePinned)
+          /* 悬停速览：折叠态悬停把手 ~160ms 浮出，移开 ~260ms 收回；点击常驻。 */
+          let outlinePeekTimer = 0
+          let outlineLeaveTimer = 0
+          const scheduleOutlinePeek = () => {
+            clearTimeout(outlineLeaveTimer)
+            if (outlinePinned || outlinePeek) return
+            clearTimeout(outlinePeekTimer)
+            outlinePeekTimer = setTimeout(() => {
+              if (!outlinePinned && !outlinePeek) { outlinePeek = true; applyOutlineOpen() }
+            }, 160)
+          }
+          const scheduleOutlinePeekClose = () => {
+            clearTimeout(outlinePeekTimer)
+            if (!outlinePeek || outlinePinned) return
+            clearTimeout(outlineLeaveTimer)
+            outlineLeaveTimer = setTimeout(() => {
+              if (outlinePeek && !outlinePinned && !outlinePanel.matches(':hover') && !outlineRail.matches(':hover')) {
+                outlinePeek = false
+                applyOutlineOpen()
+              }
+            }, 260)
+          }
+          outlineRail.addEventListener('pointerenter', scheduleOutlinePeek)
+          outlineRail.addEventListener('pointerleave', scheduleOutlinePeekClose)
+          outlinePanel.addEventListener('pointerenter', () => clearTimeout(outlineLeaveTimer))
+          outlinePanel.addEventListener('pointerleave', scheduleOutlinePeekClose)
+          outlineRail.addEventListener('click', () => setOutlinePinned(!outlinePinned))
+          window.addEventListener('resize', trackOutlinePlace)
+          trackOutlinePlace()
+          document.body.appendChild(outlineRail)
+          document.body.appendChild(outlinePanel)
 
           /* ---- 设置中心：标题栏控件显隐 + 排序 ----
              控件条右端 ⚙ 呼出，☰ 菜单 / Ctrl+Shift+P 也可打开；配置存
@@ -2426,10 +2539,11 @@
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
             if (!tabCtxMenu.hidden && !tabCtxMenu.contains(event.target)) closeTabCtxMenu()
-            if (!outlineDrawer.hidden && !outlineDrawer.contains(event.target) && !outlineHandle.contains(event.target)) closeOutlineDrawer()
+            /* 大纲：常驻态点外部不收（常驻面板语义），速览态点外部即收。 */
+            if (outlinePeek && !outlinePinned && !outlinePanel.contains(event.target) && !outlineRail.contains(event.target)) { outlinePeek = false; applyOutlineOpen() }
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); closeOutlineDrawer(); closeModal(); return }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); setOutlinePinned(false); closeModal(); return }
             if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
               event.preventDefault()
               jumpNextAttention()
@@ -2441,7 +2555,7 @@
               openSnippetModal()
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
               event.preventDefault()
-              toggleOutlineDrawer()
+              toggleOutline()
             }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
@@ -2515,8 +2629,12 @@
             window.removeEventListener('resize', syncTabsRight)
             try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 已移除 */ }
             closeModal()
-            outlineHandle.remove()
-            outlineDrawer.remove()
+            clearTimeout(outlinePeekTimer)
+            clearTimeout(outlineLeaveTimer)
+            try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
+            window.removeEventListener('resize', trackOutlinePlace)
+            outlineRail.remove()
+            outlinePanel.remove()
             tabsStrip.removeEventListener('wheel', onTabsWheel)
             tabsStrip.remove()
             tabCtxMenu.remove()
