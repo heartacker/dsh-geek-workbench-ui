@@ -6,9 +6,49 @@
 [![CI](https://github.com/heartacker/dsh-geek-workbench-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/heartacker/dsh-geek-workbench-ui/actions/workflows/ci.yml)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-Plugin-6f42c1)](https://github.com/heartacker/dsh-geek-workbench-ui)
 
-DeepSeek Harness **桌面版（Windows）**的极客 UI 工作台：标题栏、会话 Tab 条、
-聊天宽度、侧栏细节、手机访问二维码。客户端半（client.js）负责全部界面定制，
-宿主半（index.js）注册 web-server 路由托管手机访问的 web 实例。
+DeepSeek Harness 的极客 UI 工作台：标题栏、会话 Tab 条、聊天宽度、侧栏细节、
+手机访问二维码。客户端半（client.js）负责全部界面定制，宿主半（index.js）注册
+web-server 路由托管手机访问的 web 实例与 PWA 安装清单。
+
+三端运行模式（`html[data-ctb-mode]` 自动判定，无需配置）：
+
+| 模式 | 判定 | 顶部形态 |
+|---|---|---|
+| `desktop` | Windows 桌面壳（preload 注入 `data-windows-titlebar`） | Windows caption overlay（WCO）标题栏 |
+| `wco` | PWA 桌面窗口（`window-controls-overlay`） | PWA 标题栏区域（`env(titlebar-area-*)`，空白处可拖窗） |
+| `web` | 普通浏览器标签页（宽 >700px 且非触屏） | 自建 title 栏（官方布局让出 40px 顶带） |
+
+> 手机（触屏 / 窄屏）与 macOS 桌面壳维持原状：继续走移动沉浸阅读，
+> 不自建顶带。
+
+## 🚀 安装
+
+需要 Windows 桌面版 DSH（原生 WCO 标题栏模式），或任意能打开 DSH Web GUI
+的浏览器 / PWA（自动切换到自建 title 栏 / PWA 标题栏区域）。
+
+### CLI 一键安装
+
+```bash
+dsh plugin --profile web add dsh-geek-workbench-ui
+```
+
+### 复制给 AI 安装
+
+> [!TIP]
+> **懒人一键装**：把下面代码块整段复制、粘贴给你的 DSH AI 助手，它会帮你装好 👇
+
+```text
+为我的 DeepSeek Harness（Windows 桌面版）安装插件 dsh-geek-workbench-ui ——
+极客 UI 工作台：标题栏、会话 Tab 条、聊天宽度、侧栏细节、手机访问二维码。
+GitHub 仓库：https://github.com/heartacker/dsh-geek-workbench-ui
+npm 包：dsh-geek-workbench-ui
+请执行：dsh plugin --profile web add dsh-geek-workbench-ui（或 install_bundle dsh-geek-workbench-ui）
+```
+
+### 其他方式
+
+- **GitHub 直装**：`install_bundle github:heartacker/dsh-geek-workbench-ui`（无构建步骤，`client.js` 即源码即产物）
+- **本地路径**：`git clone https://github.com/heartacker/dsh-geek-workbench-ui.git` 后执行 `install_bundle <clone 的路径>`
 
 > [!TIP]
 > 开源靠爱发电，也可以靠投喂 —— 一点 token、一杯咖啡，都会变成下一行代码。
@@ -210,34 +250,6 @@ flowchart TD
 
 英文标题与工作区名同样参与匹配；查询框常驻并自动聚焦，原生支持中文 IME 与 ASCII 直接输入。
 
-## 安装
-
-需要 Windows 桌面版 DSH（标题栏定制依赖 Windows caption overlay）。
-
-### CLI 一键安装
-
-```bash
-dsh plugin --profile web add dsh-geek-workbench-ui
-```
-
-### 复制给 AI 安装
-
-> [!TIP]
-> **懒人一键装**：把下面代码块整段复制、粘贴给你的 DSH AI 助手，它会帮你装好 👇
-
-```text
-为我的 DeepSeek Harness（Windows 桌面版）安装插件 dsh-geek-workbench-ui ——
-极客 UI 工作台：标题栏、会话 Tab 条、聊天宽度、侧栏细节、手机访问二维码。
-GitHub 仓库：https://github.com/heartacker/dsh-geek-workbench-ui
-npm 包：dsh-geek-workbench-ui
-请执行：dsh plugin --profile web add dsh-geek-workbench-ui（或 install_bundle dsh-geek-workbench-ui）
-```
-
-### 其他方式
-
-- **GitHub 直装**：`install_bundle github:heartacker/dsh-geek-workbench-ui`（无构建步骤，`client.js` 即源码即产物）
-- **本地路径**：`git clone https://github.com/heartacker/dsh-geek-workbench-ui.git` 后执行 `install_bundle <clone 的路径>`
-
 ## 建议搭配：ask_user_question timed 模式
 
 本插件的 ❓ 待交互通知与 DSH 官方的 `tool-ask-user` timed 模式是天生一对。
@@ -334,10 +346,31 @@ locale/{en,zh}.json         中英文国际化文案
 文件名受加载器 `CLIENT_CHUNK` 约束：扁平、包根目录、`client.*.js` 命名。
 同步 `require('./x')` 不支持相对路径——这是平台约束，不是风格选择。
 
+## 浏览器 / PWA 模式（v1.2.0+）
+
+- **普通浏览器**（宽 >700px、非触屏）：插件给 `<html>` 补上
+  `data-windows-titlebar` 语义并发布 40px 高度——官方布局自动让出顶带、
+  侧栏开关上移入顶带，控件条 / Tab 条 / 工作区按钮 / 通知中心 / 监控
+  面板 / 命令面板全部落位，与桌面版同构；
+- **快捷键**：浏览器把 Ctrl+Tab 留给切标签页，快速切换器用 `Ctrl+`` `
+  唤出（桌面壳仍为 Ctrl+Tab）；面板内 Tab/↑↓/Enter/Esc 导航一致；
+- **通知**：浏览器内点击通知只做页内切会话（`dsh://open` 唤窗仅桌面）；
+  首次打开 ☰ 菜单时顺手申请通知权限（浏览器要求用户手势）；
+- **安装成 PWA**：浏览器地址栏「安装应用 / 创建快捷方式 → 作为窗口打开」。
+  客户端半已动态注入 manifest（`display_override` 优先
+  window-controls-overlay，宿主半 `/titlebar-tools/manifest.webmanifest`
+  提供），安装出的 PWA 窗口把标题栏区域交给页面——控件条与标签条直接
+  落在 PWA 标题栏上，空白处可拖拽移动窗口；
+- **F11 全屏**：自建顶带随官方全屏语义一起隐藏。
+
 ## 已知限制
 
-- 仅 Windows 桌面版：WCO 标题栏对齐为 Windows 专属；
-  窄窗口（<700px）控件条与 Tab 条自动隐藏。
+- 桌面版 WCO 标题栏对齐为 Windows 专属；macOS 桌面壳不支持（布局自成
+  一体）。窄窗口（≤700px）与触屏设备不接管顶带：控件条与 Tab 条自动
+  隐藏，手机继续走移动沉浸阅读。
+- PWA 冷启动的直达性受宿主认证影响：manifest 的 `start_url` 已注入安装
+  时的站内路径，但会话 cookie 过期后需重新从宿主获取带 token 的地址
+  打开一次。
 - 宿主半改动（index.js）不热更：改完 touch profile 的 `cordis.patch.yml`
   触发 Loader 重载；client.js 热更约 0.5-1s。
 - 手机访问的地址由适配器跟踪 + 类别探测自动维护（结果写回
