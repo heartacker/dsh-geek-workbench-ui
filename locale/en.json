@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Geek Workbench UI",
-    "description": "Power-user workbench for DeepSeek Harness: Edge-style session tabs, workspace switcher, Ctrl+K / Ctrl+Tab quick switcher with pinyin search, 5-step chat width, LAN/Tailscale QR sharing, and desktop notifications."
+    "description": "Power-user workbench for DeepSeek Harness: Edge-style session tabs, workspace switcher, Ctrl+K / Ctrl+Tab quick switcher with pinyin search, 5-step chat width, long-message folding with previews, LAN/Tailscale QR sharing, and desktop notifications."
   }
 }

@@ -42,11 +42,13 @@
         const chatWidth = await require.async('./client.chatwidth.js')
         const quickSwitch = await require.async('./client.quickswitch.js')
         const mobileShell = await require.async('./client.mobile.js')
+        const chatFold = await require.async('./client.chatfold.js')
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx)
         quickSwitch.init(ctx, PY)
         mobileShell.init(ctx)
+        chatFold.init(ctx)
         ctx.effect(() => {
           const root = document.documentElement
           /* ── 运行模式判定 ──
@@ -523,6 +525,22 @@
                 }
               } },
               { text: '通知中心（监控 / 问答）', run: () => { toggleMonitor() } },
+            ] },
+            { label: '问答折叠', items: [
+              { text: '全部折叠长消息（预览模式）', run: () => {
+                const api = window.__dshChatFold
+                if (api === undefined) { showToast('问答折叠模块未就绪'); return }
+                const n = api.collapseAll()
+                const total = api.counts().foldable
+                showToast(n > 0 ? '已折叠 ' + String(n) + ' 条长消息'
+                  : total > 0 ? '长消息均已折叠' : '当前没有可折叠的长消息')
+              } },
+              { text: '全部展开长消息', run: () => {
+                const api = window.__dshChatFold
+                if (api === undefined) { showToast('问答折叠模块未就绪'); return }
+                const n = api.expandAll()
+                showToast(n > 0 ? '已展开 ' + String(n) + ' 条长消息' : '当前没有已折叠的长消息')
+              } },
             ] },
             { label: '外观', items: [
               { text: '浅色', theme: 'light' },
@@ -1959,6 +1977,14 @@
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             const commands = [
               { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutline() },
+              { title: '问答折叠：全部折叠长消息', hint: '折叠', run: () => {
+                const n = window.__dshChatFold?.collapseAll() ?? 0
+                showToast(n > 0 ? '已折叠 ' + String(n) + ' 条长消息' : '当前没有可折叠的长消息')
+              } },
+              { title: '问答折叠：全部展开长消息', hint: '折叠', run: () => {
+                const n = window.__dshChatFold?.expandAll() ?? 0
+                showToast(n > 0 ? '已展开 ' + String(n) + ' 条长消息' : '当前没有已折叠的长消息')
+              } },
               { title: '设置中心：标题栏控件显隐 / 排序', hint: '外观', run: () => toggleSettings() },
               { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { title: '导出当前对话为 Markdown (.md)', hint: '导出', run: () => exportConversationMarkdown() },
