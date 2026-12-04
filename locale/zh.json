@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "极客 UI 工作台",
-    "description": "DeepSeek Harness 极客工作台：Edge 风格会话标签栏、工作区双列切换、支持拼音的 Ctrl+K / Ctrl+Tab 速切面板、5 档聊天宽度、局域网/Tailscale 扫码访问与桌面通知。"
+    "description": "DeepSeek Harness 极客工作台：Edge 风格会话标签栏、工作区双列切换、支持拼音的 Ctrl+K / Ctrl+Tab 速切面板、5 档聊天宽度、长消息问答折叠预览、局域网/Tailscale 扫码访问与桌面通知。"
   }
 }
