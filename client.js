@@ -495,6 +495,7 @@
           const sections = [
             { label: '导航', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
+              { text: '快速切换器（Ctrl+Tab · 浏览器 Ctrl+`）', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { text: '设置中心（标题栏显隐 / 排序）', run: () => { toggleSettings() } },
               { text: '对话轮次大纲（Ctrl+Shift+O）', run: () => { toggleOutlineDrawer() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', run: () => { openSnippetModal() } },
@@ -1911,6 +1912,7 @@
             const commands = [
               { title: '打开 / 收起对话轮次大纲', hint: 'Ctrl+Shift+O', run: () => toggleOutlineDrawer() },
               { title: '设置中心：标题栏控件显隐 / 排序', hint: '外观', run: () => toggleSettings() },
+              { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { title: '导出当前对话为 Markdown (.md)', hint: '导出', run: () => exportConversationMarkdown() },
               { title: '复制最后一条完整回答', hint: '导出', run: () => copyLastReply() },
               { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', run: () => jumpNextAttention() },

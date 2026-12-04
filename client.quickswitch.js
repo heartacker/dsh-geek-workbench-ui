@@ -154,8 +154,9 @@
         }
         const updateStatus = () => {
           if (hintEl === null) return
+          const summonKey = window.__dshCtbMode === 'desktop' ? 'Ctrl+Tab / Ctrl+`' : 'Ctrl+`'
           hintEl.textContent = query === ''
-            ? '输入即过滤（拼音/首字母/文字） · Tab/↑↓ 移动 · 松开 Ctrl 切走（没动过 = 留驻） · Esc 取消'
+            ? summonKey + ' 唤出 · 输入即过滤（拼音/首字母/文字） · Tab/↑↓ 移动 · 松开 Ctrl 切走（没动过 = 留驻） · Esc 取消'
             : '搜索 "' + query + '" · ' + String(view.length) + '/' + String(items.length) + ' 项 · Backspace 删词'
         }
         const open = () => {
@@ -220,6 +221,8 @@
           applyQuery()
           searchInput.focus()
         }
+        /* 唤出入口暴露给菜单 / 命令面板（清理时回收，防 HMR 幽灵）。 */
+        window.__dshCtbQuickSwitch = { open }
         const onKey = (e) => {
           if (e.isComposing) return
           if (window.__dshCtbQuickOpen === true) {
@@ -235,11 +238,11 @@
             return
           }
           /* 桌面壳：Ctrl+Tab。普通浏览器把 Ctrl+Tab 留给了切标签页（页面收不到
-             keydown），补一把 Ctrl+`（Backquote）作为等效唤出键；面板内的
-             Tab/↑↓/Enter/Esc 导航两种环境一致。 */
+             keydown），Ctrl+`（Backquote）为全模式等效唤出键——桌面 / 浏览器 /
+             PWA 通吃，web 与 desktop 混用时只记一把键；面板内的 Tab/↑↓/Enter/
+             Esc 导航两种环境一致。 */
           const ctrlTab = e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab'
-          const ctrlBackquote = window.__dshCtbMode !== 'desktop'
-            && e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`'
+          const ctrlBackquote = e.ctrlKey && !e.metaKey && !e.altKey && e.key === '`'
           if (ctrlTab || ctrlBackquote) {
             e.preventDefault(); e.stopPropagation()
             open()
@@ -262,6 +265,7 @@
           document.removeEventListener('keyup', onKeyUp, true)
           window.removeEventListener('blur', onBlur)
           close(false)
+          delete window.__dshCtbQuickSwitch
           window.__dshCtbQuick = false
         }
       }, 'quick-switcher: ctrl+tab palette')
