@@ -55,7 +55,10 @@
         if (settings.isEnabled('mobile')) mobileShell.init(ctx)
         chatFold.init(ctx, settings)
         /* 服务器切换（换心不换皮）：标题栏 ❤️ 按钮 + 面板 + 远程侧「返回」胶囊。
-           按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内。 */
+           按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内；
+           桌面壳（dshDesktop 桥可用）经官方 webview 租约同窗内嵌目标实例
+           （dom-ready 仅在租约引导页装载一次，防无限重载），
+           浏览器 / PWA 维持 location.assign 整页导航。 */
         serverSwitch.init(ctx, settings)
         ctx.effect(() => {
           const root = document.documentElement
@@ -521,7 +524,8 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
                 ctx.sidebarRight.toggleExpanded()
               } },
-              { text: '切换服务器（换心不换皮）', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } },
+              /* 换心不换皮 = 桌面壳专属：web / PWA 不挂入口。 */
+              ...(serverSwitch.supported() ? [{ text: '切换服务器（换心不换皮）', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } }] : []),
               { text: '浏览器打开 Web 版', run: async () => {
                 /* host 半路由：经 dsh-app 代理转发（自动带会话 cookie）取回
                  * 带进程 token 的登录 URL，交给系统默认浏览器。 */
@@ -2027,7 +2031,7 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() !== undefined) ctx.sidebarRight.toggleExpanded()
               } },
               { title: '手机访问二维码', hint: '网络', run: () => { void showShare() } },
-              { title: '切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } },
+              ...(serverSwitch.supported() ? [{ title: '切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } }] : []),
               { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', feat: 'notify', run: () => cycleSoundMode() },
               { title: '标签工作区色标（当前：' + (wsColorOn() ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
               { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
@@ -2487,7 +2491,8 @@
             { id: 'sidebar-left', label: '左侧栏开关', icon: PANEL_LEFT_SVG, el: sidebarLeftButton },
             { id: 'sidebar-right', label: '右侧栏开关', icon: PANEL_RIGHT_SVG, el: sidebarRightButton },
             { id: 'mobile', label: '手机访问', icon: SHARE_WIFI_SVG, el: shareButton },
-            { id: 'switch', label: '切换服务器', icon: HEART_SVG, el: serverSwitch.button() },
+            /* ❤ 换心不换皮：仅桌面壳挂进控件条（web / PWA 无此按钮）。 */
+            ...(serverSwitch.supported() ? [{ id: 'switch', label: '切换服务器', icon: HEART_SVG, el: serverSwitch.button() }] : []),
             { id: 'theme', label: '主题切换', icon: THEME_SUN_SVG, el: themeButton },
             { id: 'menu', label: '菜单', icon: MENU_SVG, el: menuButton },
             { id: 'bell', label: '通知中心', icon: BELL_SVG, el: bellButton },

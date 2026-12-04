@@ -3,6 +3,71 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.6.0] - 2026-12-05
+
+### 新增
+
+- **服务器切换 · 桌面壳真·同窗内嵌（client.serverswitch.js + client.styles.js）**：
+  桌面壳主进程的 `will-navigate` 守卫会把跨源整页导航 `preventDefault` 后
+  `shell.openExternal` 外抛给系统浏览器——桌面窗口里点任何服务器行（含
+  「本机」）都只会弹出浏览器，「换心不换皮」在桌面壳从未真正成立。现在：
+  - 桌面壳（`window.dshDesktop.browser` 桥可用）改走官方「侧栏浏览器」同款
+    webview 租约通道：`acquire(workspace)` → `<webview name=租约 partition=…
+    allowpopups src="about:blank#租约">` → `dom-ready` 后 `loadURL(带 token
+    的目标 URL)`；目标实例在同一窗口的 webview 里原生运行（自己的
+    WebSocket / cookie / 插件全套），租约引导页 `clearHistory()` 不入历史；
+  - **回程 = 关层**：外层本机页面全程存活（不卸载、不掉线、不重认证），
+    点胶囊「❤ \<实例\> · 返回本机」即回家；胶囊 ❤ 小按钮可在远程之上直接
+    再开面板连切；远程→远程整层重建（workspace 键固定，分区与 cookie
+    本进程内复用），`remoteSeq` 代次守卫防 acquire 异步期间新旧层错接；
+  - 全窗 webview 盖住本地界面后补 10px 顶部拖拽条（`-webkit-app-region:
+    drag`），窗口照常拖动 / 双击最大化；
+  - 面板开在内嵌层之上时自动加模态背板（z 1146），点击 webview 区域也
+    能触发「面板外点击关闭」；
+  - 远程页 `window.open` 经 `onOpenRequested` 转发到外层窗口，外抛系统
+    浏览器（主进程 `allowedNavigation` 已限定 http/https、无凭据、非本机宿主）；
+  - 加载中 / 失败态：居中连接指示与错误卡（重试 / 返回本机），
+    `did-fail-load`（主帧、非 ERR_ABORTED）与 `render-process-gone`、
+    `destroyed` 兜底；
+  - 「本机（当前实例）」行在桌面壳里语义修正为「回家」：内嵌中点击 =
+    关层返回本机；面板徽标恒显「当前」（桌面壳页面源为 `dsh-app://app`，
+    与 http 回环源永不相等，原先的 origin 比较在桌面壳全部失真）；
+  - **仅桌面版**：web / PWA 不再提供本功能（标题栏 ❤ 按钮 / ☰ 菜单 /
+    命令面板入口全部不挂，`init` 无 `dshDesktop` 桥直接不装配）——整页
+    导航在浏览器里只是普通跳页，撑不起「同一窗口换心」；
+    `location.assign` 与 hash 回程逻辑仅作兜底保留；
+  - **内嵌层关键布局全部内联**（层 / webview / 拖拽条 / 胶囊 / 背板，
+    样式层只负责主题）：修复 webview 在页面 styles chunk 陈旧时退化为
+    ~300×150「迷你浏览器」小盒子的问题——webview 是替换元素，尺寸规则
+    缺失即塌缩，内联布局后任何 chunk 状态下都铺满全窗。
+- **清单行操作按钮不再晃动列表**：编辑 / 删除按钮原先 hover 时在主行
+  下方弹出（`display: none → flex`，行高突变把整列顶得上下跳），改为与
+  主行同住一行（新增 `.dsh-ss-row` 行容器，key 补录框仍在下方）——
+  按钮常驻占位（`visibility` 隐藏）、hover / 键盘焦点淡入（opacity
+  过渡），布局零变化；键盘 Tab 聚焦时也显示。
+- **修复「加一条丢全部」**：保存 / 删除 / 行内补录是整表 PUT——清单
+  尚未加载成功（`currentList === null`，如面板打开时 GET 失败）时基底
+  为空，一次保存会把已存条目全部清掉；现在三处全部前置拦截并提示
+  「清单尚未加载成功，先重开面板再保存」。
+- **新增 / 编辑表单智能识别区**：表单顶部独立的大段文字入口——整段
+  粘贴任意文本（分享 URL `http://IP:端口/?token=…`、裸 `IP:端口`、含
+  `token=` 或 43 字符 key 的零散文字），自动拆出地址（含端口）与 key
+  落进下方字段，名称空着时按 host 预填；**粘贴原文保留在识别区**（可
+  复查、可改、可再识别，不清空），回车 = 确认拆解并把焦点交给名称框
+  （再回车即保存），失焦也补一次拆解；识别不出的内容原样保留。各字段也
+  保留智能粘贴：地址框贴完整分享 URL 同样拆填，key 框与
+  `collectFormEntry` 兜底把完整分享 URL 剥成纯 token——整条 URL 不会
+  再被存成 key。
+
+### 已知限制
+
+- webview 租约分区（桌面壳 `DesktopBrowserGuests`）拒绝全部权限请求并
+  取消下载：内嵌中的远程实例无系统通知、下载会被拦截（官方侧栏浏览器
+  同等限制）；需要时点胶囊「返回本机」后在系统浏览器打开该实例。
+- 内嵌中经命令面板打开的其他本机浮层（设置中心等）：点击 webview 区域
+  不会触发「面板外点击关闭」（webview 吞掉页面点击，仅 ss 面板配了
+  模态背板），用各自 ✕ / Esc 关闭。
+
 ## [1.5.0] - 2026-12-05
 
 ### 新增

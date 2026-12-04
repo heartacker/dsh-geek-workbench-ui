@@ -4,9 +4,14 @@
     /* ============ 服务器切换（「换心不换皮」）客户端半 ============
        - 标题栏 ❤️ 按钮 → 面板：内置「本机」项 + 用户清单（读写宿主半
          /titlebar-tools/server-switcher* 路由），逐行预检徽标，点击即切换；
-       - 切换 = location.assign(带 token 的目标 URL)。回程信息走 hash
-         （dsh-back=…）：已实测 DSH 认证 303 的 Location='./' 会丢弃查询
-         参数，但浏览器规范保证 hash 片段在重定向后保留；
+       - 桌面壳（Electron）：整页导航被主进程 will-navigate 守卫拦截并外抛
+         系统浏览器——改走官方「侧栏浏览器」同款 webview 租约同窗内嵌
+         （dshDesktop.browser.acquire → <webview> → loadURL），
+         「返回本机」= 关层，外层本机页面全程存活（见「桌面壳内嵌」节）；
+       - 浏览器 / PWA：功能不提供（桌面壳专属）——整页导航在浏览器里只是
+         普通跳页，撑不起「同一窗口换心」的承诺；navigateTo 的
+         location.assign 分支仅作无桥环境兜底保留；hash 回程（dsh-back）
+         捕获逻辑保留兼容旧会话，正常不再触发；
        - 目标实例同样装本插件时，启动期从 hash 捕获回程信息 → sessionStorage
          → 顶部「返回」胶囊（❤ 已连接 xxx · 点击返回）。回程 URL 带本机
          token（SameSite=Strict 的 cookie 跨站导航不带，纯 cookie 回不去），
@@ -33,6 +38,9 @@
     let onDocPointerDown = null
     let onDocKeyDown = null
     let editingId = null
+    let remote = null /* 桌面壳内嵌层状态（见「桌面壳内嵌」节） */
+    let remoteSeq = 0 /* 内嵌层代次：acquire 异步期间防新旧层错接 */
+    let backdropEl = null /* 面板模态背板：内嵌层之上、面板之下 */
 
     /* ---- i18n：沿用 settings 模块的尽力判定 ---- */
     const lang = () => {
@@ -80,6 +88,43 @@
         return null
       }
       return /^[A-Za-z0-9_\-]{20,64}$/.test(value) ? value : null
+    }
+
+    /** 智能识别区：从一大段文字里拆出 { addr, token }——优先完整 URL，
+        其次裸 IPv4/主机名:端口（含全角冒号）；token 从 URL 查询、正文
+        token=… 或裸 43 字符键提取。识别不出返回 null（调用方不拦截）。 */
+    const extractServerFromText = (text) => {
+      const value = typeof text === 'string' ? text.trim() : ''
+      if (value === '') return null
+      let addr = null
+      let token = null
+      let residue = value
+      const urlMatch = value.match(/https?:\/\/[^\s<>"'`)\]]+/i)
+      if (urlMatch !== null) {
+        /* 去掉粘进来的尾随标点（中英文句读都不属于 URL）。 */
+        const candidate = urlMatch[0].replace(/[.,;!?，。；！？）】」』]+$/, '')
+        const parsed = parseHttpUrl(candidate)
+        if (parsed !== null) {
+          addr = parsed.host + parsed.pathname.replace(/\/+$/, '')
+          const t = parsed.searchParams.get('token')
+          if (typeof t === 'string' && t !== '') token = t
+          residue = value.replace(candidate, ' ')
+        }
+      }
+      if (addr === null) {
+        const hostPort = residue.match(/\b((?:\d{1,3}\.){3}\d{1,3}|[a-zA-Z][a-zA-Z0-9.-]{2,})\s*[:：]\s*(\d{2,5})/)
+        if (hostPort !== null) addr = hostPort[1] + ':' + hostPort[2]
+      }
+      if (token === null) {
+        const kv = residue.match(/token\s*[=:：]\s*([A-Za-z0-9_-]{20,64})/i)
+        if (kv !== null) token = kv[1]
+        else {
+          const bare = residue.match(/(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{40,64})(?:$|[^A-Za-z0-9_-])/)
+          if (bare !== null) token = bare[1]
+        }
+      }
+      if (addr === null && token === null) return null
+      return { addr, token }
     }
 
     /* ============ 回程胶囊（在目标实例上运行） ============ */
@@ -188,6 +233,12 @@
     const preflightBadge = async (server, itemEl) => {
       if (server.builtin === true) {
         const target = parseHttpUrl(server.url)
+        /* 桌面壳页面源是 dsh-app://app，与 http 回环源永不相等（原比较
+           失真）；内置行在这里语义是「回家」：内嵌中点击 = 关层返回。 */
+        if (desktopBridge() !== null) {
+          setBadge(itemEl, 'here', remote !== null ? L('返回本机', 'return home') : L('当前', 'current'))
+          return
+        }
         if (target !== null && target.origin === location.origin) {
           setBadge(itemEl, 'here', L('当前', 'current'))
           return
@@ -223,10 +274,264 @@
       return cachedReturn
     }
 
-    const navigateTo = async (id) => {
+    /* ============ 桌面壳内嵌（真·换心不换皮） ============
+       桌面壳主进程给主窗口挂了 will-navigate 守卫：非 dsh-app: 协议且
+       非同源 http 的整页导航一律 preventDefault + shell.openExternal 外抛
+       给系统浏览器——location.assign 在桌面窗口永远到不了目标实例（连
+       「本机」行也会弹浏览器，因为页面源是 dsh-app://app）。
+       通道改走官方「侧栏浏览器」同款 webview 租约（主窗口 webviewTag 已
+       开，DesktopBrowserGuests 校验租约后放行）：
+       1. dshDesktop.browser.acquire(workspace) 拿 { lease, partition }；
+       2. <webview name=lease partition=… allowpopups src="about:blank#lease">；
+       3. dom-ready 后 loadURL(带 token 的目标 URL)，租约引导页不入历史；
+       4. 关层 = bridge.release(lease)，外层本机页面全程存活——回家零成本。
+       目标实例在 webview 里原生运行（自己的 WS / cookie / 插件全套，
+       分区按 workspace 键在本进程内复用，远程互切 cookie 不丢）；远程页
+       window.open 经 onOpenRequested 转发到外层窗口外抛系统浏览器。
+       浏览器 / PWA 没有 dshDesktop 桥，继续走 location.assign（原行为）。 */
+
+    const desktopBridge = () => {
+      try {
+        const carrier = window.dshDesktop
+        if (carrier !== undefined && carrier !== null && carrier.protocolVersion === 1
+          && carrier.browser !== undefined && carrier.browser !== null
+          && typeof carrier.browser.acquire === 'function'
+          && typeof carrier.browser.release === 'function') return carrier.browser
+      } catch { /* 桥不可用（浏览器 / PWA） */ }
+      return null
+    }
+
+    const REMOTE_WORKSPACE = 'dsh-geek-workbench-ui/server-switcher'
+
+    /* 面板开在内嵌层之上时补一块模态背板：webview 会吃掉页面点击，
+       没有背板，点远程内容无法触发「面板外点击关闭」。 */
+    const syncPanelBackdrop = () => {
+      const need = panelOpen && remote !== null
+      if (need && backdropEl === null) {
+        backdropEl = document.createElement('div')
+        backdropEl.className = 'dsh-ss-rbackdrop'
+        backdropEl.style.position = 'fixed'
+        backdropEl.style.top = '0'
+        backdropEl.style.left = '0'
+        backdropEl.style.width = '100vw'
+        backdropEl.style.height = '100vh'
+        backdropEl.style.zIndex = '1146'
+        document.body.appendChild(backdropEl)
+      } else if (!need && backdropEl !== null) {
+        try { backdropEl.remove() } catch { /* 忽略 */ }
+        backdropEl = null
+      }
+    }
+
+    const showRemoteError = (state, detail) => {
+      state.busy.hidden = true
+      state.err.hidden = false
+      state.err.querySelector('.d').textContent = detail
+    }
+
+    const teardownRemote = () => {
+      remoteSeq++
+      const state = remote
+      remote = null
+      syncPanelBackdrop()
+      if (state === null) return
+      if (typeof state.unsubscribe === 'function') {
+        try { state.unsubscribe() } catch { /* 忽略 */ }
+      }
+      try { state.layer.remove() } catch { /* 忽略 */ }
+      if (buttonEl !== null) delete buttonEl.dataset.remote
+      if (state.lease !== undefined && state.lease !== null) {
+        state.bridge.release(state.lease).catch(() => { /* 释放失败不阻塞 */ })
+      }
+    }
+
+    const closeRemote = () => { teardownRemote() }
+
+    const openRemote = async (bridge, url, label) => {
+      /* 同一目标重选 = 无操作：保留远程页的内存态（滚动 / 草稿 / 折叠）。 */
+      if (remote !== null && remote.url === url) return
+      /* 每次切换整层重建：workspace 键固定 → 分区与 cookie 在本进程内
+         复用；整层重建也避免与上一次 loadURL 的完成回调竞态。 */
+      teardownRemote()
+      const seq = remoteSeq
+      let reservation
+      try {
+        reservation = await bridge.acquire(REMOTE_WORKSPACE)
+      } catch (error) {
+        if (seq === remoteSeq) toast(L('申请内嵌浏览器租约失败：', 'Failed to acquire embedded-browser lease: ') + String(error?.message ?? error))
+        return
+      }
+      if (seq !== remoteSeq) {
+        /* await 期间又有一次切换 / 关闭：这次让位，租约立即归还。 */
+        bridge.release(reservation.lease).catch(() => { /* 忽略 */ })
+        return
+      }
+      const layer = document.createElement('div')
+      layer.className = 'dsh-ss-remote'
+      /* 关键布局全部内联：不依赖 styles chunk——webview 是替换元素，
+         没有尺寸规则时只会渲染成 ~300×150 的小盒子（裸奔「迷你浏览器」），
+         样式层只负责主题（配色 / 圆角 / 阴影）。
+         层：100vw/100vh 视口单位显式尺寸（不依赖 inset 简写与父级链）；
+         webview：官方侧栏浏览器同款 Flex 配方（flex:1 + min-height:0，
+         在 flex 列里吃满剩余高度），不用绝对定位百分比。 */
+      layer.style.position = 'fixed'
+      layer.style.top = '0'
+      layer.style.left = '0'
+      layer.style.width = '100vw'
+      layer.style.height = '100vh'
+      layer.style.zIndex = '1145'
+      layer.style.background = 'var(--dsw-alias-bg-base, #fff)'
+      layer.style.display = 'flex'
+      layer.style.flexDirection = 'column'
+      const web = document.createElement('webview')
+      web.setAttribute('name', reservation.lease)
+      web.setAttribute('partition', reservation.partition)
+      web.setAttribute('allowpopups', '')
+      web.setAttribute('src', 'about:blank#' + reservation.lease)
+      web.dataset.sidebarBrowserFrame = 'webview'
+      web.setAttribute('aria-label', label)
+      web.style.display = 'flex'
+      web.style.flex = '1 1 auto'
+      web.style.minWidth = '0'
+      web.style.minHeight = '0'
+      web.style.width = '100%'
+      web.style.height = '100%'
+      web.style.border = '0'
+      web.style.setProperty('-webkit-app-region', 'no-drag')
+      /* 顶部 10px 拖拽条：webview 盖满全窗口后外层页面不再有拖拽区，补一
+         条透明 drag 条（远程页自建 40px 顶带的控件垂直居中，不受影响）。 */
+      const drag = document.createElement('div')
+      drag.className = 'drag'
+      drag.style.position = 'absolute'
+      drag.style.top = '0'
+      drag.style.left = '0'
+      drag.style.right = '0'
+      drag.style.height = '10px'
+      drag.style.setProperty('-webkit-app-region', 'drag')
+      const busy = document.createElement('div')
+      busy.className = 'busy'
+      busy.style.position = 'absolute'
+      busy.style.top = '50%'
+      busy.style.left = '50%'
+      busy.style.transform = 'translate(-50%, -50%)'
+      const busyText = document.createElement('span')
+      busyText.textContent = L('连接 ' + label + ' …', 'Connecting to ' + label + '…')
+      busy.appendChild(busyText)
+      const err = document.createElement('div')
+      err.className = 'err'
+      err.hidden = true
+      err.style.position = 'absolute'
+      err.style.top = '50%'
+      err.style.left = '50%'
+      err.style.transform = 'translate(-50%, -50%)'
+      err.innerHTML = '<div class="t"></div><div class="d"></div><div class="row"></div>'
+      err.querySelector('.t').textContent = L('连接失败', 'Connection failed')
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.textContent = L('重试', 'Retry')
+      const giveUp = document.createElement('button')
+      giveUp.type = 'button'
+      giveUp.className = 'ghost'
+      giveUp.textContent = L('返回本机', 'Back to this instance')
+      err.querySelector('.row').append(retry, giveUp)
+      /* 回程胶囊：内嵌层内常驻——盖满全窗后它是唯一的回家入口。 */
+      const pill = document.createElement('div')
+      pill.className = 'dsh-ss-rpill'
+      pill.setAttribute('role', 'status')
+      pill.style.position = 'absolute'
+      pill.style.top = '7px'
+      pill.style.left = '50%'
+      pill.style.transform = 'translateX(-50%)'
+      pill.style.zIndex = '2'
+      const go = document.createElement('button')
+      go.type = 'button'
+      go.className = 'go'
+      go.textContent = L('❤ ' + label + ' · 返回本机', '❤ ' + label + ' · back to this instance')
+      go.title = L('关闭内嵌视图回到本机实例（本机页面全程存活，无需重新认证）',
+        'Close the embedded view; the local page never left')
+      const swap = document.createElement('button')
+      swap.type = 'button'
+      swap.className = 'swap'
+      swap.innerHTML = HEART_SVG
+      swap.title = L('打开服务器面板（再切别处）', 'Open the server panel (switch again)')
+      pill.append(go, swap)
+      layer.append(web, drag, busy, err, pill)
+      document.body.appendChild(layer)
+      const state = { bridge, lease: reservation.lease, layer, web, busy, err, url, label }
+      remote = state
+      if (buttonEl !== null) buttonEl.dataset.remote = '1'
+      const unsubscribe = typeof bridge.onOpenRequested === 'function'
+        ? bridge.onOpenRequested(reservation.lease, (target) => {
+          /* 远程页 window.open：主进程 allowedNavigation 已限定 http/https、
+             无凭据、非本机宿主——经外层窗口外抛给系统浏览器。 */
+          try { window.open(target, '_blank', 'noopener') } catch { /* 忽略 */ }
+        })
+        : undefined
+      if (typeof unsubscribe === 'function') state.unsubscribe = unsubscribe
+      go.addEventListener('click', closeRemote)
+      swap.addEventListener('click', () => { void open() })
+      retry.addEventListener('click', () => { void openRemote(bridge, url, label) })
+      giveUp.addEventListener('click', closeRemote)
+      web.addEventListener('dom-ready', () => {
+        if (remote !== state) return
+        /* dom-ready 每个文档都发（引导页 → 目标页 → 目标页内的整页导航）：
+           只在租约引导页（about:blank#lease）上装载一次——否则目标页加载完
+           会再次 loadURL，无限重载（官方 loadPending 门禁同款约束）。 */
+        if (!web.getURL().startsWith('about:blank#')) return
+        /* 引导页不入历史：清掉，后退不会回空白页。 */
+        try { web.clearHistory() } catch { /* 忽略 */ }
+        web.loadURL(url).catch((error) => {
+          if (remote !== state) return
+          showRemoteError(state, String(error?.message ?? error))
+        })
+      })
+      web.addEventListener('did-navigate', () => {
+        if (remote !== state) return
+        /* 引导页提交不算加载完成：busy 留到目标页真正落地。 */
+        const current = web.getURL()
+        if (current.startsWith('about:blank#')) return
+        state.busy.hidden = true
+        state.err.hidden = true
+        /* 远程实例若也装本插件，其内部再切换会让 guest 整页跳去第三个
+           实例——胶囊标签跟随 guest 实际地址，避免误导。 */
+        const now = parseHttpUrl(current)
+        const want = parseHttpUrl(url)
+        if (now !== null && want !== null && now.origin !== want.origin) {
+          go.textContent = L('❤ ' + now.host + ' · 返回本机', '❤ ' + now.host + ' · back to this instance')
+          web.setAttribute('aria-label', now.host)
+        }
+        try { web.focus() } catch { /* 忽略 */ }
+      })
+      web.addEventListener('did-navigate-in-page', (event) => {
+        if (remote !== state || event.isMainFrame === false) return
+        state.busy.hidden = true
+      })
+      web.addEventListener('did-fail-load', (event) => {
+        if (remote !== state || event.isMainFrame === false || event.errorCode === -3) return
+        showRemoteError(state, String(event.errorDescription ?? '') + ' (' + String(event.errorCode) + ')')
+      })
+      for (const name of ['render-process-gone', 'destroyed']) {
+        web.addEventListener(name, () => {
+          if (remote !== state) return
+          teardownRemote()
+          toast(L('内嵌视图已断开', 'The embedded view was closed'))
+        })
+      }
+    }
+
+    const navigateTo = async (id, label) => {
       const resolved = await fetchJson('/titlebar-tools/server-switcher/resolve?id=' + encodeURIComponent(id))
       const target = parseHttpUrl(resolved.url)
       if (target === null) { toast(L('解析跳转地址失败', 'Failed to resolve target URL')); return }
+      const name = typeof label === 'string' && label !== '' ? label : target.host
+      const bridge = desktopBridge()
+      if (bridge !== null) {
+        /* 桌面壳：整页导航被主进程守卫外抛给系统浏览器——改走官方 webview
+           租约同窗内嵌；回程 = 关层（外层页面没动过），不走 hash 回家。 */
+        close()
+        await openRemote(bridge, target.href, name)
+        return
+      }
       const back = await currentReturnUrl()
       if (back !== null && back !== undefined) {
         target.hash = 'dsh-back=' + encodeURIComponent(back.url) + '&dsh-back-label=' + encodeURIComponent(back.label)
@@ -264,6 +569,11 @@
         save.addEventListener('click', async () => {
           const token = extractTokenFromPaste(input.value)
           if (token === null) { toast(L('没识别出 key（43 字符 token 或带 token= 的 URL）', 'No key recognized')); input.focus(); return }
+          /* 同 saveForm：清单未加载时整表 PUT 会清掉全部条目。 */
+          if (currentList === null) {
+            toast(L('清单尚未加载成功，稍后再试', 'The list has not loaded; try again shortly'))
+            return
+          }
           save.disabled = true
           try {
             const servers = (currentList?.servers ?? []).map(s => (s.id === server.id ? { ...s, token } : s))
@@ -280,7 +590,7 @@
             toast(L('保存失败：', 'Save failed: ') + String(error?.message ?? error))
           } finally { save.disabled = false }
         })
-        force.addEventListener('click', () => { void navigateTo(server.id) })
+        force.addEventListener('click', () => { void navigateTo(server.id, server.label) })
         input.addEventListener('keydown', (event) => {
           if (event.key === 'Enter') { event.preventDefault(); save.click() }
         })
@@ -298,6 +608,14 @@
     const attemptSwitch = async (server, itemEl) => {
       if (server.builtin === true) {
         const target = parseHttpUrl(server.url)
+        if (desktopBridge() !== null) {
+          /* 桌面壳：「本机」行语义 = 回家——内嵌中点击关层返回本机，
+             否则提示已在本机（页面源 dsh-app://app 与 http 源永不相等，
+             原先的 origin 比较在这里全部失真）。 */
+          if (remote !== null) { closeRemote(); close(); return }
+          toast(L('已在本机（当前实例）', 'Already on this instance'))
+          return
+        }
         if (target !== null && target.origin === location.origin) {
           toast(L('已在本机（当前实例）', 'Already on this instance'))
           return
@@ -329,7 +647,7 @@
       if (seq !== listSeq) return
       setBadge(itemEl, stateOf(result), stateText(result))
       if (result.ok === true) {
-        try { await navigateTo(server.id) } catch (error) { toast(String(error?.message ?? error)) }
+        try { await navigateTo(server.id, server.label) } catch (error) { toast(String(error?.message ?? error)) }
         return
       }
       const hint = result.hint ?? result.error ?? L('预检失败', 'Preflight failed')
@@ -357,9 +675,12 @@
       formEl.elements.type.value = isLog ? 'logfile' : 'manual'
       formEl.elements.path.value = server?.tokenSource?.path ?? ''
       formEl.elements.pattern.value = server?.tokenSource?.pattern ?? ''
+      formEl.elements.smart.value = ''
       syncFormType()
       formEl.hidden = false
-      formEl.elements.label.focus()
+      /* 新增：焦点给智能识别区（贴一段就能开填）；编辑：焦点给名称。 */
+      if (server === undefined || server === null) formEl.elements.smart.focus()
+      else formEl.elements.label.focus()
     }
     const syncFormType = () => {
       const isLog = formEl.elements.type.value === 'logfile'
@@ -374,7 +695,8 @@
     const collectFormEntry = () => {
       const urlText = formEl.elements.url.value.trim()
       /* 智能粘贴：地址框里贴完整分享 URL → 顺手提取 key 并清成纯地址。 */
-      let token = formEl.elements.token.value.trim()
+      /* key 框兜底：手工键入 / 早期粘进的完整分享 URL 也剥成纯 token。 */
+      let token = extractTokenFromPaste(formEl.elements.token.value) ?? formEl.elements.token.value.trim()
       const asUrl = parseHttpUrl(urlText.startsWith('http') ? urlText : 'http://' + urlText)
       if (token === '' && asUrl !== null) {
         const fromUrl = asUrl.searchParams.get('token')
@@ -404,6 +726,13 @@
         toast(L('logfile 需要日志路径', 'Log path is required for logfile type'))
         return
       }
+      /* 清单没加载成功时拒绝保存：保存是整表 PUT，空基底会把已存条目
+         全部清掉（「加一条丢全部」的隐形坑）。 */
+      if (currentList === null) {
+        toast(L('清单尚未加载成功——先关掉面板重新打开再保存，否则会清掉已存条目',
+          'The list has not loaded; reopen the panel before saving'))
+        return
+      }
       const servers = (currentList?.servers ?? []).filter(s => s.id !== editingId).map(s => ({ ...s }))
       servers.push(entry)
       try {
@@ -423,6 +752,11 @@
 
     const deleteServer = async (server) => {
       if (!window.confirm(L('删除服务器「' + server.label + '」？', 'Delete server "' + server.label + '"?'))) return
+      /* 同 saveForm：清单未加载时整表 PUT 会清掉全部条目。 */
+      if (currentList === null) {
+        toast(L('清单尚未加载成功，无法删除', 'The list has not loaded; cannot delete'))
+        return
+      }
       const servers = (currentList?.servers ?? []).filter(s => s.id !== server.id).map(s => ({ ...s }))
       try {
         await fetchJson('/titlebar-tools/server-switcher', {
@@ -441,6 +775,10 @@
       const item = document.createElement('div')
       item.className = 'dsh-ss-item' + (server.builtin === true ? ' builtin' : '')
       item.dataset.id = server.id
+      /* 行容器：主行与操作按钮同住一行（按钮常驻占位、悬浮淡入），
+         避免 hover 时按钮从下方弹出把整列列表顶得晃动。 */
+      const rowEl = document.createElement('div')
+      rowEl.className = 'dsh-ss-row'
       const main = document.createElement('button')
       main.type = 'button'
       main.className = 'main'
@@ -469,7 +807,7 @@
       badge.textContent = '…'
       main.append(lbl, addr, src, badge)
       main.addEventListener('click', () => { void attemptSwitch(server, item) })
-      item.appendChild(main)
+      rowEl.appendChild(main)
       if (server.builtin !== true) {
         const ops = document.createElement('span')
         ops.className = 'ops'
@@ -489,8 +827,9 @@
         del.title = L('删除', 'Delete')
         del.addEventListener('click', () => { void deleteServer(server) })
         ops.append(edit, del)
-        item.appendChild(ops)
+        rowEl.appendChild(ops)
       }
+      item.appendChild(rowEl)
       return item
     }
 
@@ -557,15 +896,19 @@
       const exportBtn = panel.querySelector('.export')
       exportBtn.textContent = L('导出', 'Export')
       panel.querySelector('.dsh-ss-foot').textContent = L(
-        '清单与 key 仅存本机 ~/.dsh/server-switcher.json · 切换后对方页面顶部出现「返回」胶囊',
-        'List & keys stay in ~/.dsh/server-switcher.json · a return pill appears on the target page')
+        '清单与 key 仅存本机 ~/.dsh/server-switcher.json · 本功能仅桌面版 · 返回 = 顶部胶囊关层',
+        'List & keys stay in ~/.dsh/server-switcher.json · desktop only · return via the top pill')
 
       /* 表单骨架。 */
       const form = panel.querySelector('form')
       formEl = form
       const field = (forWhat, label, inner) => '<div class="fl" data-for="' + forWhat + '"><label>' + label + '</label>' + inner + '</div>'
       form.innerHTML =
-        field('common', L('名称', 'Name'), '<input name="label" type="text" maxlength="60" placeholder="' + L('如：办公室服务器', 'e.g. Office server') + '" />')
+        field('common', L('智能识别', 'Smart paste'), '<textarea name="smart" rows="2" placeholder="'
+          + L('整段粘到这里：分享 URL（http://IP:端口/?token=…）或包含 IP / 端口 / key 的任意文字——自动拆填下方各项',
+            'Paste a whole blob here: a share URL or any text containing host / port / key — fields below fill automatically')
+          + '"></textarea>')
+        + field('common', L('名称', 'Name'), '<input name="label" type="text" maxlength="60" placeholder="' + L('如：办公室服务器', 'e.g. Office server') + '" />')
         + field('common', L('地址', 'Address'), '<input name="url" type="text" placeholder="192.168.1.10:3080" />')
         + field('manual', L('key', 'Key'), '<input name="token" type="text" autocomplete="off" spellcheck="false" placeholder="" />')
         + field('common', L('key 来源', 'Key source'),
@@ -576,6 +919,75 @@
       form.addEventListener('submit', (event) => { void saveForm(event) })
       form.querySelector('.cancel').addEventListener('click', () => { form.hidden = true; editingId = null })
       form.elements.type.addEventListener('change', syncFormType)
+
+      /* 智能粘贴——地址框：贴完整分享 URL（http://10.168.1.207:3080/?token=…）
+         一发全拆：地址归一成 host:port（去协议 / 查询 / 尾斜杠，与占位示例
+         同形）、key 即时回填进 key 框（保存前可见可改）、名称空着时用 host
+         预填；识别不了的文本不拦截，原样落下。 */
+      form.elements.url.addEventListener('paste', (event) => {
+        const text = event.clipboardData?.getData('text')
+        const value = typeof text === 'string' ? text.trim() : ''
+        if (value === '') return
+        const parsed = parseHttpUrl(value.startsWith('http') ? value : 'http://' + value)
+        if (parsed === null) return
+        event.preventDefault()
+        let base = parsed.host + parsed.pathname.replace(/\/+$/, '')
+        if (base === '') base = parsed.host
+        formEl.elements.url.value = base
+        const token = parsed.searchParams.get('token')
+        if (typeof token === 'string' && token !== '') {
+          formEl.elements.token.value = token
+          toast(L('已提取地址 ' + base + ' 与 key', 'Extracted ' + base + ' and the key'))
+        } else {
+          toast(L('已识别地址：' + base, 'Recognized: ' + base))
+        }
+        if (formEl.elements.label.value.trim() === '') formEl.elements.label.value = parsed.host
+      })
+      /* 智能粘贴——key 框：贴完整分享 URL 自动剥出纯 token，
+         避免整条 URL 被当 key 存进去（与清单行内补录同规则）。 */
+      form.elements.token.addEventListener('paste', (event) => {
+        const text = event.clipboardData?.getData('text')
+        const token = extractTokenFromPaste(typeof text === 'string' ? text : '')
+        if (token === null) return
+        event.preventDefault()
+        formEl.elements.token.value = token
+      })
+      /* 智能识别区：独立的大段文字入口——粘贴内容原样落进框里（可复查、
+        可改、可再识别），解析结果只落下方字段，不清原文；回车 = 确认
+        拆解并把焦点交给名称框（再回车即保存）；失焦也补一次拆解。
+        识别不了的内容原样保留，等修改。 */
+      const smartEl = form.elements.smart
+      const applySmartResult = (found) => {
+        if (found.addr !== null) {
+          formEl.elements.url.value = found.addr
+          if (formEl.elements.label.value.trim() === '') formEl.elements.label.value = found.addr
+        }
+        if (found.token !== null) formEl.elements.token.value = found.token
+        const parts = []
+        if (found.addr !== null) parts.push(found.addr)
+        if (found.token !== null) parts.push(L('key ✓', 'key ✓'))
+        toast(L('已识别：' + parts.join(' · '), 'Recognized: ' + parts.join(' · ')))
+      }
+      const trySmart = (text) => {
+        const found = extractServerFromText(text)
+        if (found === null) return false
+        applySmartResult(found)
+        return true
+      }
+      smartEl.addEventListener('paste', (event) => {
+        /* 不 preventDefault：原文落进识别区，解析结果填下方字段。 */
+        const text = event.clipboardData?.getData('text')
+        const found = extractServerFromText(typeof text === 'string' ? text : '')
+        if (found === null) return
+        applySmartResult(found)
+      })
+      smartEl.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          if (trySmart(smartEl.value)) formEl.elements.label.focus()
+        }
+      })
+      smartEl.addEventListener('blur', () => { trySmart(smartEl.value) })
 
       panel.querySelector('.x').addEventListener('click', close)
       addBtn.addEventListener('click', () => {
@@ -615,12 +1027,14 @@
     }
 
     const open = async () => {
+      if (desktopBridge() === null) return
       if (Settings !== null && !Settings.isEnabled('switch')) return
       buildPanel()
       if (panelOpen) { close(); return }
       panelOpen = true
       cachedReturn = undefined
       panel.hidden = false
+      syncPanelBackdrop()
       onDocPointerDown = (event) => {
         if (panelOpen && !panel.contains(event.target) && !(buttonEl !== null && buttonEl.contains(event.target))) close()
       }
@@ -636,6 +1050,7 @@
     const close = () => {
       if (!panelOpen) return
       panelOpen = false
+      syncPanelBackdrop()
       listSeq++
       if (onDocPointerDown !== null) { document.removeEventListener('pointerdown', onDocPointerDown, true); onDocPointerDown = null }
       if (onDocKeyDown !== null) { document.removeEventListener('keydown', onDocKeyDown, true); onDocKeyDown = null }
@@ -647,22 +1062,27 @@
     /* ============ 装配 ============ */
 
     const syncEnabled = () => {
-      if (buttonEl !== null) buttonEl.toggleAttribute('data-ctb-feat-off', !(Settings?.isEnabled('switch') ?? true))
-      if (Settings?.isEnabled('switch') ?? true) mountPill()
-      else unmountPill()
+      const enabled = Settings?.isEnabled('switch') ?? true
+      if (buttonEl !== null) buttonEl.toggleAttribute('data-ctb-feat-off', !enabled)
+      if (enabled) mountPill()
+      else { unmountPill(); closeRemote() }
     }
 
     const init = (ctx, settings) => {
       Ctx = ctx
       Settings = settings
       captureBackParam()
+      /* 换心不换皮 = 桌面壳专属：web / PWA 不提供（整页导航在浏览器里只是
+         普通跳页，撑不起「同一窗口换心」的产品承诺；内嵌 guest 里也不
+         出现，避免套娃切换）。按钮 / 面板 / 菜单与命令面板入口全部不挂。 */
+      if (desktopBridge() === null) return
       buttonEl = document.createElement('button')
       buttonEl.type = 'button'
       buttonEl.className = 'dsh-ctb-switch'
       buttonEl.innerHTML = HEART_SVG
       buttonEl.title = L('服务器切换 · 换心不换皮', 'Server switcher')
       buttonEl.addEventListener('click', () => { void open() })
-      window.__dshServerSwitch = { open: () => { void open() }, close }
+      window.__dshServerSwitch = { open: () => { void open() }, close, closeRemote }
       ctx.effect(() => {
         syncEnabled()
         const stop = settings?.subscribe(() => {
@@ -672,6 +1092,7 @@
         return () => {
           if (typeof stop === 'function') stop()
           close()
+          closeRemote()
           unmountPill()
           try { panel?.remove() } catch { /* 忽略 */ }
           panel = null
@@ -681,6 +1102,6 @@
       }, 'server-switcher: pill + panel + titlebar button')
     }
 
-    return { init, button: () => buttonEl }
+    return { init, button: () => buttonEl, supported: () => desktopBridge() !== null }
   },
 })
