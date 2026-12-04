@@ -39,8 +39,11 @@
       '}',
       '.dsh-ctb-bar button.dsh-ctb-bell .badge[hidden] { display: none }',
       '.dsh-ctb-bar button[data-ctb-hidden] { display: none }',
+      /* 功能开关中央应用器：data-ctb-feat-off 一律隐藏
+         （控件条 / Tab 条 / 大纲 / 铃铛 / 监控面板等根元素）。 */
+      '[data-ctb-feat-off] { display: none !important }',
       '.dsh-ctb-settings {',
-      '  position: fixed; z-index: 1150; width: 248px; padding: 4px;',
+      '  position: fixed; z-index: 1150; width: 280px; padding: 4px;',
       '  background: var(--dsw-alias-bg-base);',
       '  border: 0.5px solid var(--dsw-alias-border-l3);',
       '  border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.14);',
@@ -48,6 +51,16 @@
       '  -webkit-app-region: no-drag;',
       '}',
       '.dsh-ctb-settings[hidden] { display: none }',
+      /* 面板主体可滚动：功能开关 + 标题栏控件两组同住。 */
+      '.dsh-ctb-settings .sbody { max-height: min(430px, 62vh); overflow-y: auto; }',
+      '.dsh-ctb-settings .sbody .label.gl { padding: 6px 10px 2px; font-size: 10px; }',
+      '.dsh-ctb-settings .stag {',
+      '  flex: 0 0 auto; height: 20px; padding: 0 6px; border: 0; border-radius: 5px;',
+      '  background: transparent; color: var(--dsw-alias-label-tertiary);',
+      '  font: inherit; font-size: 10px; line-height: 1; cursor: default; white-space: nowrap;',
+      '}',
+      '.dsh-ctb-settings .stag:disabled { opacity: 0.55 }',
+      '.dsh-ctb-settings .stag:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary) }',
       '.dsh-ctb-settings .label {',
       '  padding: 8px 10px 4px; font-size: 11px; line-height: 1;',
       '  color: var(--dsw-alias-label-tertiary); white-space: nowrap;',
@@ -237,12 +250,14 @@
       /* 侧栏会话行（官方 ui-workspace 树）：状态圈从行首 slot 挪到行尾。
          slot 有显式 16px 宽，圈移走后占位保留，树列对齐不破。
          类名 wnFoaW_* 是构建哈希，应用大版本更新后需复核。 */
-      '.wnFoaW_sessionRow { position: relative }',
+      /* 整套规则受「sidebar-status」功能开关约束：
+         html[data-ctb-no-sidebar-status] 时失效，还原官方行首布局。 */
+      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow { position: relative }',
       /* 圈放行内右缘（right:4 完全在行盒内，容器不可能裁到）；
          时间戳/图钉各让出右距，互不压叠。会话行无 hover 操作钮，无冲突。 */
-      '.wnFoaW_sessionRow .wnFoaW_time { margin-inline-end: 12px }',
-      '.wnFoaW_sessionRow .wnFoaW_pinIndicator { margin-inline-end: 14px }',
-      '.wnFoaW_sessionRow .wnFoaW_slot > :not(.wnFoaW_visuallyHidden) {',
+      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow .wnFoaW_time { margin-inline-end: 12px }',
+      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow .wnFoaW_pinIndicator { margin-inline-end: 14px }',
+      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow .wnFoaW_slot > :not(.wnFoaW_visuallyHidden) {',
       '  position: absolute; right: 0px; top: 50%; transform: translateY(-50%); margin: 0;',
       '}',
       '.dsh-ctb-tabmenu {',

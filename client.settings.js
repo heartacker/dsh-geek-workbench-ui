@@ -1,0 +1,168 @@
+;window.__ModuleLoader__.load({
+  id: 'dsh-geek-workbench-ui/client.settings.js',
+  factory() {
+    /* ============ 设置模块：功能开关（注册表 + 持久化 + 订阅广播）============
+       设计要点：
+       - 只存「关闭集」（off: [...]）：新功能天然默认开，未知 id 读取时忽略
+         （前向兼容），localStorage 不可用 / JSON 损坏 → 回退全默认，绝不锁死 UI；
+       - v1.3 旧散键（dsh-ctb-notify / dsh-ctb-wscolor）一次性迁移：新键存在
+         即以新键为准（旧键保留不删，降级安全）；
+       - subscribe 广播：消费者（client.js 中央应用器、chunk 模块守卫）即时
+         响应开关变化——绝大多数开关即时生效，无需刷新；
+       - instant: false 的功能（如 mobile）只能启动期判定，面板标注「刷新生效」；
+       - 命令面板（Ctrl+Shift+P）与设置中心本身不进注册表：兜底找回入口，
+         任何组合都不能把用户锁在外面。 */
+    const STORAGE_KEY = 'dsh-ctb-features'
+    const LEGACY_KEYS = { notify: 'dsh-ctb-notify', 'ws-color': 'dsh-ctb-wscolor' }
+
+    const GROUPS = [
+      { id: 'ui', zh: '界面', en: 'Interface' },
+      { id: 'interact', zh: '交互', en: 'Interaction' },
+      { id: 'func', zh: '功能', en: 'Features' },
+    ]
+
+    /* 功能注册表：加新功能就在这里加一项（client.js 中央应用器按 id 接线）。
+       requires: 依赖的另一功能 id（如工作区按钮依赖 Tab 条）——
+       依赖关闭时本功能视为关闭，但自身开关状态保留。 */
+    const FEATURES = [
+      { id: 'titlebar', group: 'ui', instant: true,
+        zh: '标题栏控件条', en: 'Titlebar control strip',
+        descZh: '顶栏右侧按钮组：侧栏、手机访问、主题、菜单、通知、设置',
+        descEn: 'Right-aligned control cluster: sidebars, phone access, theme, menu, bell, settings' },
+      { id: 'tabs', group: 'ui', instant: true,
+        zh: '会话 Tab 条', en: 'Session tab bar',
+        descZh: '三区模型标签条：运行 → 完成 → 已读，含折叠候传区',
+        descEn: 'Three-zone session tabs: running → done → read, with overflow' },
+      { id: 'ws-button', group: 'ui', instant: true, requires: 'tabs',
+        zh: '工作区按钮', en: 'Workspace button',
+        descZh: 'Tab 条最前的工作区下拉，快速切换本区会话（依赖 Tab 条）',
+        descEn: 'Workspace dropdown at the front of the tab bar (requires tabs)' },
+      { id: 'outline', group: 'ui', instant: true,
+        zh: '对话轮次大纲', en: 'Turn outline',
+        descZh: '右侧「目录」把手与 Ctrl+Shift+O 抽屉：拼音过滤、含代码筛选',
+        descEn: 'Floating outline drawer (Ctrl+Shift+O) with pinyin filter' },
+      { id: 'sidebar-status', group: 'ui', instant: true,
+        zh: '侧栏状态圈行尾化', en: 'Sidebar status dots',
+        descZh: '官方侧栏会话行的运行状态圈挪到行尾，树干对齐',
+        descEn: 'Move sidebar status dots to row ends for tree alignment' },
+      { id: 'win-title', group: 'ui', instant: true,
+        zh: '窗口标题同步', en: 'Window title sync',
+        descZh: '窗口标题跟随当前会话名',
+        descEn: 'Keep the window title in sync with the current session' },
+      { id: 'ws-color', group: 'ui', instant: true,
+        zh: '标签工作区色标', en: 'Tab workspace colors',
+        descZh: '按工作区给标签分配低饱和顶条色，一眼区分多项目',
+        descEn: 'Per-workspace accent colors on session tabs' },
+      { id: 'quickswitch', group: 'interact', instant: true,
+        zh: 'Ctrl+Tab 快速切换器', en: 'Quick switcher',
+        descZh: '会话速切面板：拼音全拼 / 首字母 / 原文模糊过滤',
+        descEn: 'Fuzzy session switcher with pinyin matching' },
+      { id: 'snippets', group: 'interact', instant: true,
+        zh: 'Prompt 片段库', en: 'Prompt snippets',
+        descZh: 'Ctrl+Shift+K 呼出可编辑片段库，一键插入输入框',
+        descEn: 'Editable snippet library (Ctrl+Shift+K)' },
+      { id: 'input-history', group: 'interact', instant: true,
+        zh: '输入历史与草稿', en: 'Input history & drafts',
+        descZh: '↑↓ 翻最近 50 条已发消息，切会话自动存 / 恢复草稿',
+        descEn: 'Arrow-key history recall and per-session drafts' },
+      { id: 'chatwidth', group: 'func', instant: true,
+        zh: '聊天宽度', en: 'Chat width',
+        descZh: '五档对话宽度（默认 / 1080 / 1200 / 1440 / 全宽），默认档即原生行为',
+        descEn: 'Five-step conversation width; Default is native behavior' },
+      { id: 'notify', group: 'func', instant: true,
+        zh: '通知中心', en: 'Notification center',
+        descZh: '铃铛、监控面板、系统通知、提示音与 Alt+N 待交互跳转',
+        descEn: 'Bell, monitor panel, system notifications, sounds and Alt+N' },
+      { id: 'export', group: 'func', instant: true,
+        zh: '会话快照导出', en: 'Conversation export',
+        descZh: '一键导出当前对话 Markdown、复制最后一条完整回答',
+        descEn: 'Export conversation as Markdown, copy the last reply' },
+      { id: 'mobile', group: 'func', instant: false,
+        zh: '移动端沉浸阅读', en: 'Mobile immersive reading',
+        descZh: '手机触屏沉浸模式与软键盘防遮挡（刷新后生效）',
+        descEn: 'Immersive reading on touch devices (reload to apply)' },
+    ]
+    const REGISTRY = new Map(FEATURES.map(f => [f.id, f]))
+
+    /* localStorage 访问全兜底：隐私模式 / node 测试环境不可用时走内存态。 */
+    const lsGet = (key) => { try { return localStorage.getItem(key) } catch { return null } }
+    const lsSet = (key, val) => { try { localStorage.setItem(key, val) } catch { /* 内存态兜底 */ } }
+    const lsDel = (key) => { try { localStorage.removeItem(key) } catch { /* 忽略 */ } }
+
+    /* 读「关闭集」：新键存在即以新键为准（损坏 → 全默认）；
+       新键不存在 → 一次性迁移旧散键（'off' → 关闭），并把迁移结果固化。 */
+    const readDisabled = () => {
+      const raw = lsGet(STORAGE_KEY)
+      if (raw !== null) {
+        try {
+          const parsed = JSON.parse(raw)
+          if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.off)) {
+            return parsed.off.filter(x => typeof x === 'string' && REGISTRY.has(x))
+          }
+        } catch { /* 损坏 → 全默认 */ }
+        return []
+      }
+      const off = []
+      for (const [id, key] of Object.entries(LEGACY_KEYS)) {
+        if (REGISTRY.has(id) && lsGet(key) === 'off') off.push(id)
+      }
+      return off
+    }
+    const persist = () => lsSet(STORAGE_KEY, JSON.stringify({ off: [...disabled] }))
+
+    let disabled = new Set(readDisabled())
+    if (lsGet(STORAGE_KEY) === null && disabled.size > 0) persist()
+
+    /* 尽力判定文案语言：非 zh 开头的 navigator.language 用英文，其余中文。 */
+    const lang = () => {
+      try {
+        const nav = typeof navigator === 'object' && navigator !== null
+          ? navigator
+          : (typeof window === 'object' && window !== null ? window.navigator : undefined)
+        const tag = nav?.language ?? ''
+        return typeof tag === 'string' && tag !== '' && !tag.toLowerCase().startsWith('zh') ? 'en' : 'zh'
+      } catch { return 'zh' }
+    }
+
+    const listeners = new Set()
+    const notify = (id) => {
+      for (const cb of listeners) {
+        try { cb(id) } catch { /* 单个消费者异常不影响其他 */ }
+      }
+    }
+
+    /* isEnabled：未知 id 一律 true（前向兼容）；requires 链不满足视为关闭。 */
+    const isEnabled = (id) => {
+      const f = REGISTRY.get(id)
+      if (f === undefined) return true
+      if (f.requires !== undefined && !isEnabled(f.requires)) return false
+      return !disabled.has(id)
+    }
+    const setEnabled = (id, on) => {
+      if (!REGISTRY.has(id)) return
+      const want = on === true
+      if (want === !disabled.has(id)) return
+      if (want) disabled.delete(id)
+      else disabled.add(id)
+      persist()
+      notify(id)
+    }
+    const toggle = (id) => setEnabled(id, !isEnabled(id))
+    const reset = () => {
+      disabled = new Set()
+      persist()
+      for (const key of Object.values(LEGACY_KEYS)) lsDel(key)
+      notify(null)
+    }
+    const subscribe = (cb) => {
+      listeners.add(cb)
+      return () => { listeners.delete(cb) }
+    }
+
+    const label = (f) => f[lang()]
+    const desc = (f) => f['desc' + (lang() === 'en' ? 'En' : 'Zh')]
+    const groupLabel = (g) => g[lang()]
+
+    return { STORAGE_KEY, FEATURES, GROUPS, isEnabled, setEnabled, toggle, reset, subscribe, lang, label, desc, groupLabel }
+  },
+})

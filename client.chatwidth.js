@@ -229,7 +229,20 @@
       '}',
     ].join('\n')
     let cwStyleElement = null
+    /* 功能开关（settings 模块注入）：chatwidth 关闭 = 不输出宽度覆盖
+       （原生行为），存储的档位偏好原样保留，重新开启即恢复。 */
+    let cwSettings = null
+    const cwFeatOn = () => cwSettings === null || cwSettings.isEnabled('chatwidth')
+    function cwUseFeatOn() {
+      const [on, setOn] = useState(cwFeatOn())
+      useEffect(() => {
+        if (cwSettings === null) return undefined
+        return cwSettings.subscribe(() => setOn(cwFeatOn()))
+      }, [])
+      return on
+    }
     function cwWidthCss() {
+      if (!cwFeatOn()) return ''
       const mode = cwActiveMode()
       if (mode.value === null) return ''
       return [
@@ -260,6 +273,8 @@
       return CW_MODES.find(mode => mode.id === modeId) ?? CW_MODES[0]
     }
     function ChatWidthAction(props) {
+      const featOn = cwUseFeatOn()
+      if (!featOn) return null
       const t = cwTranslator(props)
       const mode = cwUseMode()
       const next = cwNext(mode)
@@ -277,6 +292,8 @@
         h('span', { className: 'dsh-chat-width-label' }, label))
     }
     function ChatWidthRow(props) {
+      const featOn = cwUseFeatOn()
+      if (!featOn) return null
       const t = cwTranslator(props)
       const mode = cwUseMode()
       const buttons = useRef(new Map())
@@ -316,13 +333,18 @@
     }
 
     return {
-      init(ctx) {
+      init(ctx, settings) {
         /* ---- 聊天宽度（吸收功能）：词典 + 样式 + 官方槽位，独立于标题栏存在 ---- */
+        cwSettings = settings ?? null
         const locale = typeof ctx.locale === 'object' && ctx.locale !== null
           ? ctx.locale
           : ctx.get('locale')
         if (locale !== undefined) {
           ctx.effect(() => locale.register(CW_NS, { en: cwEn, zh: cwZh }), 'chat-width: dictionaries')
+        }
+        if (cwSettings !== null) {
+          /* 功能开关变化即时重算样式（开 = 恢复存储档，关 = 撤销覆盖）。 */
+          ctx.effect(() => cwSettings.subscribe(() => cwApplyStyles()), 'chat-width: settings sync')
         }
         ctx.effect(() => {
           cwStyleElement = document.createElement('style')
