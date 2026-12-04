@@ -1082,6 +1082,29 @@
             lastLayoutKey = ''
             renderTabs()
           }
+          /* 存档：走官方 workspaces 服务 archiveSession(sessionId, { stopActivity })。
+             运行中的会话不带 stopActivity 会被官方以 workspace/session-active 拒绝，
+             菜单据此加一项「停止运行并存档」；存档成功后标签条按归档过滤自动消失
+             （订阅驱动重渲染，这里再补一次兜底），并顺手清掉本插件的固定标记。 */
+          const archiveTabSession = async (id, stopActivity) => {
+            try {
+              await ctx.get('workspaces')?.archiveSession?.(id, stopActivity === true ? { stopActivity: true } : {})
+              if (pinnedSet.has(id)) {
+                pinnedSet.delete(id)
+                saveQueue('dsh-ctb-pinned', [...pinnedSet])
+              }
+              lastLayoutKey = ''
+              renderTabs()
+            } catch (error) {
+              const rpc = error?.rpcError ?? error ?? {}
+              const code = typeof rpc?.code === 'string' ? rpc.code : ''
+              if (code === 'workspace/session-active') {
+                showToast('该会话仍有工作在跑：换用「停止运行并存档」，或先等它跑完')
+              } else {
+                showToast('存档失败：' + String(error?.message ?? error))
+              }
+            }
+          }
           const openTabCtxMenu = (event, tab, id) => {
             event.preventDefault()
             event.stopPropagation()
@@ -1096,10 +1119,17 @@
             }
             addAction(pinnedSet.has(id) ? '取消固定标签' : '固定到最前 📌', () => togglePinTab(id))
             addAction('重命名会话（或双击）', () => beginTabRename(tab, id))
+            addAction('存档会话', () => { void archiveTabSession(id, false) })
+            let tabRunning = false
+            try {
+              const st = ctx.uiSession.sessionStatus.getSnapshot().get(id)
+              tabRunning = st?.running === true || ctx.sessions.list.getSnapshot().byId[id]?.running === true
+            } catch { /* 状态不可读时只给普通存档 */ }
+            if (tabRunning) addAction('停止运行并存档', () => { void archiveTabSession(id, true) })
             tabCtxMenu.hidden = false
-            const width = tabCtxMenu.getBoundingClientRect().width
-            tabCtxMenu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)) + 'px'
-            tabCtxMenu.style.top = Math.min(event.clientY + 4, window.innerHeight - 90) + 'px'
+            const menuRect = tabCtxMenu.getBoundingClientRect()
+            tabCtxMenu.style.left = Math.max(8, Math.min(event.clientX, window.innerWidth - menuRect.width - 8)) + 'px'
+            tabCtxMenu.style.top = Math.min(event.clientY + 4, window.innerHeight - menuRect.height - 8) + 'px'
           }
           /* Alt+N：一键跳到下一个「待交互（优先）→ 未读」会话 */
           const jumpNextAttention = () => {
