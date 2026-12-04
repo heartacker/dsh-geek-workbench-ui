@@ -1,6 +1,6 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、侧栏细节",
   "type": "module",
   "license": "MIT",

@@ -3,6 +3,44 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2026-12-04
+
+### 新增
+
+- **浏览器 / PWA 接入（原先仅 Windows 桌面版）**：运行模式三级判定
+  `desktop / wco / web`（`html[data-ctb-mode]` 落标，`window.__dshCtbMode`
+  全局可读）：
+  - **web（普通浏览器）**：识别到没有桌面壳标记时，给 `<html>` 补上
+    `data-windows-titlebar` 语义并发布 40px 高度变量——官方布局自动让出
+    顶带、侧栏开关上移入顶带，极客台控件条 / 会话 Tab 条 / 工作区按钮 /
+    通知中心 / 监控面板 / 命令面板等全部功能在浏览器里原样落位
+    （顶部自建 title 栏）；
+  - **wco（PWA 桌面窗口）**：检测 `navigator.windowControlsOverlay` 与
+    `(display-mode: window-controls-overlay)`，控件条与标签条按
+    `env(titlebar-area-*)` 定位进 PWA 标题栏区域，空白处可拖拽移动窗口；
+  - **PWA 安装通路**：宿主半新增 `GET /titlebar-tools/manifest.webmanifest`
+    （`display_override` 优先 window-controls-overlay，`?start=` 注入站内
+    起始路径）与 `GET /titlebar-tools/icon.svg`；客户端半在浏览器/PWA
+    模式动态注入 `<link rel="manifest">`，浏览器「安装应用」即得 WCO 窗口；
+  - **快捷键适配**：普通浏览器把 Ctrl+Tab 留给切标签页（页面收不到
+    keydown），快速切换器补 `Ctrl+`` ` 等效唤出键（面板内 Tab/↑↓/Enter/Esc
+    导航不变）；
+  - **通知适配**：浏览器内通知点击只做页内切会话 + `window.focus`
+    （`dsh://open` 唤窗仅桌面模式触发，不抢桌面窗口焦点）；首次打开 ☰
+    菜单时顺手申请通知权限（浏览器要求用户手势，桌面无感）；
+  - **Tab 条浏览器锚定**：无官方 Windows 菜单锚点时，左缘贴主内容区
+    （侧栏展开 +16px 越过卡片圆角 / 收起贴 `--dsh-windows-menu-start`），
+    右缘由 CSS 按模式预留（web 252px / wco 跟随 titlebar 区域）；
+  - **F11 全屏**：自建顶带随官方全屏语义一起隐藏（沉浸阅读）；
+  - **不接管范围**：macOS 桌面壳（`data-platform=darwin`）、窄屏
+    （≤700px）与触屏设备维持原状——手机继续走移动沉浸阅读，不抢顶带。
+
+### 变更
+
+- `client.js` 主 `ctx.effect` 的 `data-windows-titlebar` 硬守卫升级为
+  三级模式判定：桌面路径行为不变（守卫、布局、锚点、`dsh://` 全一致），
+  HMR/卸载时还原自建语义，避免热重载残留。
+
 ## [1.1.0] - 2026-12-03
 
 ### 变更
