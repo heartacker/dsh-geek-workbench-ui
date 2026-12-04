@@ -117,6 +117,11 @@ flowchart TB
   **开头部分**，AI 回复预览**最终结论的开头**（中间的工具调用与推理过程本就
   由官方 turn-process 折叠收起）；会话头一键**全部折叠 / 全部展开**，☰ 菜单
   与命令面板同款入口；折叠状态只存内存（不落盘），重启应用后恢复全部展开。
+- ❤️ **服务器切换（换心不换皮）** — 标题栏 ❤️ 一键把**同一个窗口**切到任何
+  其他 DSH 实例（本机 1673 / 局域网 207 / VPN 对端……）：清单管理 + 连通性
+  预检（✓ 延迟 / ✗ 原因）+ key 缓存与行内补录（粘贴完整分享 URL 自动提取）；
+  目标实例装本插件后页面顶部出现「**返回**」胶囊一键回家；清单存
+  `~/.dsh/server-switcher.json`，支持 logfile 型条目自动读实例日志取新 key。
 
 ## 功能总览
 
@@ -157,7 +162,7 @@ sequenceDiagram
 
 ## 功能
 
-1. **控件条**：标题栏右侧、WCO 按钮左边 `[左栏][右栏][手机访问][主题][菜单][通知中心][⚙设置]`，
+1. **控件条**：标题栏右侧、WCO 按钮左边 `[左栏][右栏][手机访问][❤️切换服务器][主题][菜单][通知中心][⚙设置]`，
    全员单色线性 SVG 图标，fixed + no-drag：
    - 左右栏切换 = VS Code 风格面板 SVG 图标（描边矩形 + 填充条，
      填充条亮度 = 栏可见性）；右栏走 `ctx.sidebarRight.toggleExpanded()`
@@ -236,6 +241,55 @@ sequenceDiagram
      全部折叠 / 全部展开（`window.__dshChatFold` 集成面），☰ 菜单
      「问答折叠」节与 Ctrl+Shift+P 命令面板同款入口；折叠状态仅存内存
      Map（会话 id + anchor-key），重启应用 / 重载页面恢复全部展开。
+ 12. **服务器切换 · 换心不换皮（client.serverswitch.js + serverswitch.js）**：
+     标题栏 ❤️ 弹出服务器面板——首项固定「本机（当前实例）」（宿主 token
+     自动签发，全程免 key），下面是自定义清单：
+     - **清单管理**：新增只需「地址 + 端口」（`10.168.1.207:3080` 或完整
+       URL 均可）；名称 / key 来源（手动粘贴 / 本机日志文件）/ 日志路径与
+       提取正则可编辑；导入 / 导出 JSON（多机同步）；持久化于
+       `~/.dsh/server-switcher.json`；
+     - **连通性预检**：面板打开即并行预检每行（✓ 32ms / ✗ key 失效 /
+       ✗ 网络不通……），点击行先预检再切换，5s 超时，不白屏；
+     - **key 缓存与补录**：粘贴过的 token 持久化保存（打码显示前 6 位），
+       重启后自动复用；预检 401 → 行内输入框现场更新（支持粘贴完整分享
+       URL 自动提取 token），保存即自动重连；`logfile` 型条目每次预检
+       重读日志文件取**最后一次**匹配——实例重启换 token 后自动拿到新 key；
+     - **切换 = 窗口整页导航**：`location.assign(目标实例/?token=…)`，
+       认证 cookie 以第一方种下，目标实例的 Web UI（同一套 React 代码）
+       原生运行，WebSocket / 通知 / PWA 全部正常——这就是「换心不换皮」；
+     - **返回胶囊**：切换时在 URL hash 附带回程认证地址（`#dsh-back=…`）；
+       目标实例装本插件时启动期捕获 hash → sessionStorage → 页面顶部
+       常驻「❤ 已连接 xxx · 返回 yyy」胶囊，点击带 key 一键回家
+       （实测 DSH 认证 303 的 `Location: ./` 会丢弃查询参数，但浏览器
+       规范保证 hash 片段在重定向后保留，故回程信息只走 hash；回程带
+       token 是必须的——`SameSite=Strict` cookie 不随跨站导航发送）；
+     - 宿主半路由（`serverswitch.js`）：`GET/PUT /titlebar-tools/`
+       `server-switcher`（清单）、`…/resolve`（最终跳转 URL）、
+       `…/preflight`（预检）、`…/export`（导出附件），全部经
+       `connection.requestRejection` 认证守卫，token 不落日志。
+
+## ❤️ 服务器切换交互图
+
+```mermaid
+sequenceDiagram
+    participant U as 用户（桌面窗口）
+    participant P as 插件（本机实例）
+    participant T as 目标实例（如 207）
+    U->>P: 点击标题栏 ❤️
+    P->>P: 打开面板 · 并行预检各行（5s 超时）
+    U->>P: 点击目标行
+    alt 预检 ✓（200/303）
+        P->>U: location.assign(http://target/?token=x#dsh-back=…)
+    else 401（key 失效）
+        P->>U: 行内输入框 → 粘贴新 key/分享 URL → 保存 → 自动重连
+    else 超时/拒绝
+        P->>U: 「网络不通——检查 VPN / 实例」不白屏
+    end
+    Note over U,T: hash 片段随 303 重定向保留（查询参数会被丢弃）
+    T->>T: 装有本插件：捕获 hash → sessionStorage → 顶部「返回」胶囊
+    U->>T: 在目标实例上正常操作（第一方 cookie，同一套 UI）
+    U->>P: 点「返回」胶囊 → 带 key 回家，无感恢复
+```
 
 ## ⚙️ 设置中心：功能开关
 
@@ -252,7 +306,7 @@ sequenceDiagram
 |---|---|
 | 界面 | 标题栏控件条 · 会话 Tab 条 · 工作区按钮 · 对话轮次大纲 · 侧栏状态圈行尾化 · 窗口标题同步 · 标签工作区色标 |
 | 交互 | Ctrl+Tab 快速切换器 · Prompt 片段库 · 输入历史与草稿 |
-| 功能 | 聊天宽度 · 通知中心 · 会话快照导出 · 问答折叠 · 移动端沉浸阅读（刷新生效） |
+| 功能 | 聊天宽度 · 通知中心 · 会话快照导出 · 问答折叠 · 服务器切换（换心） · 移动端沉浸阅读（刷新生效） |
 
 设计要点：
 
@@ -378,16 +432,19 @@ Host 内存中首次 GET 后永久缓存。因此：
 ## 代码结构
 
 ```
-index.js                    宿主半：web-server 路由、网络自动解析、用户态 HTTP 反向代理与二维码生成
-client.js                   客户端入口：inject 声明 + async apply 装配（控件条/Tab/工作区/通知/监控/输入历史/快速切换器）
+index.js                    宿主半：web-server 路由、网络自动解析、用户态 HTTP 反向代理与二维码生成；装配 serverswitch.js
+serverswitch.js             宿主半：服务器切换——清单 CRUD/token 解析(host/logfile/manual)/预检/导出路由
+client.js                   客户端入口：inject 声明 + async apply 装配（控件条/Tab/工作区/通知/监控/输入历史/快速切换器/服务器切换）
 client.styles.js            样式模块：全部 CSS 字符串（纯数据）
 client.settings.js          设置模块：功能开关注册表 + localStorage 持久化 + 订阅广播
 client.chatwidth.js         聊天宽度模块：模式表 + API + 官方槽位组件（自包含）
 client.quickswitch.js       Ctrl+Tab 快速切换器模块：面板 UI、键盘导航与实时过滤
 client.chatfold.js          问答折叠模块：长消息阈值武装、预览框、一键全部折叠/展开（内存态）
+client.serverswitch.js      服务器切换模块：❤️ 按钮、面板（清单/预检徽标/key 补录/导入导出）、返回胶囊
 client.pinyin.js            拼音数据模块：Ctrl+Tab 快速切换器全拼/首字母匹配
 test/forwarder.mjs          转发器/解析策略独立测试（node 直接运行，npm test 一并执行）
 test/settings.mjs           设置模块独立测试（默认值/持久化/广播/迁移/级联/reset，npm test 一并执行）
+test/serverswitch.mjs       服务器切换宿主半独立测试（token 提取/条目规范化/预检分类/清单读写，npm test 一并执行）
 qrcode-vendor.cjs           本地 vendor 的 qrcode-generator（MIT）
 icon.svg                    插件图标
 locale/{en,zh}.json         中英文国际化文案

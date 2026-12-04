@@ -24,6 +24,9 @@
  *   - URL = connection.authenticatedUrl(`http://<ip>:<port>`)，带进程 token；
  *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）；
  *   - action=stop 为兼容旧客户端保留：同宿主模式下无独立服务可停，直接返回。
+ *
+ * 另含服务器切换（「换心不换皮」）路由组 /titlebar-tools/server-switcher*：
+ *   清单 CRUD / token 解析 / 预检 / 导出，实现与说明见 serverswitch.js。
  */
 import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
@@ -31,6 +34,7 @@ import { connect as tcpConnect } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import qrcode from './qrcode-vendor.cjs'
+import { apply as applyServerSwitcher } from './serverswitch.js'
 
 export const inject = ['webServer', 'connection', 'webApp']
 
@@ -435,4 +439,7 @@ export function apply(ctx) {
       res.end(PWA_ICON_SVG)
     },
   }), 'titlebar-tools: GET /titlebar-tools/icon.svg')
+
+  /* 服务器切换（换心不换皮）：清单 / 预检 / 解析 / 导出路由。 */
+  applyServerSwitcher(ctx)
 }

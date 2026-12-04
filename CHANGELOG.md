@@ -3,6 +3,44 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.5.0] - 2026-12-05
+
+### 新增
+
+- **服务器切换 · 换心不换皮（client.serverswitch.js + serverswitch.js）**：
+  标题栏 ❤️ 一键把同一个窗口切到任何其他 DSH 实例（本机 web 实例 / 局域网
+  / VPN 对端），窗口不变、目标实例的原生 Web UI 全功能运行：
+  - **清单管理**：新增只需「地址 + 端口」；名称 / key 来源（手动粘贴 /
+    本机日志文件 logfile 型）/ 日志路径与提取正则可编辑；JSON 导入导出；
+    持久化于 `~/.dsh/server-switcher.json`；
+  - **内置「本机（当前实例）」项**：经 `ctx.connection.authenticatedUrl()`
+    用宿主自身 token 签发，全程免 key；面板上与当前地址一致时标注「当前」；
+  - **连通性预检**：面板打开并行预检各行（✓ 延迟 / ✗ key 失效 / ✗ 网络
+    不通 / ✗ 超时），点击行先预检再切换（5s 超时），失败不白屏并给出
+    下一步提示（更新 key / 检查 VPN / trustedHosts）；
+  - **key 缓存与行内补录**：token 持久化保存、打码显示（前 6 位 + 长度），
+    重启自动复用；预检 401 弹行内输入框，支持粘贴完整分享 URL 自动提取
+    token，保存后自动重连；logfile 型每次预检重读日志取最后一次匹配，
+    实例重启换 key 后自动拿到新值；
+  - **切换 = 窗口整页导航**：`location.assign(目标/?token=…)`，认证
+    cookie 第一方种下，目标实例 UI（同一套 React 代码）原生运行；
+  - **返回胶囊**：切换时把回程认证地址放 URL hash（`#dsh-back=…`）；目标
+    实例装本插件时启动期捕获 → sessionStorage → 页面顶部常驻
+    「❤ 已连接 xxx · 返回 yyy」胶囊，点击带 key 一键回家（实测 DSH 认证
+    303 `Location: './'` 丢弃查询参数、hash 片段保留；`SameSite=Strict`
+    cookie 不随跨站导航发送，故回程必须带 token，仅经 hash 与
+    sessionStorage 传递、不进任何服务端日志）；
+  - 设置中心新增「服务器切换（换心）」功能开关；☰ 菜单「导航」节与
+    Ctrl+Shift+P 命令面板注册入口；标题栏 ❤️ 按钮在远程侧显示 ↩ 角标；
+  - 宿主半路由组 `/titlebar-tools/server-switcher*`（清单 GET/PUT、
+    resolve、preflight、export），全部经 `connection.requestRejection`
+    认证守卫；PUT 的 token 三态语义：省略 = 保留、null/空 = 清除、
+    新值 = 覆盖；
+  - 测试：`test/serverswitch.mjs` 八组（token 提取 / 地址规范化 / 条目
+    规范化与 token 三态 / logfile 解析 / 预检分类（200·303·401·超时·
+    拒连）/ 清单读写往返 / 打码 / apply() 路由装配冒烟——fake ctx 驱动
+    四条路由的真实处理器，备份并还原真实清单文件）。
+
 ## [1.4.0] - 2026-12-04
 
 ### 变更

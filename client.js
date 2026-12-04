@@ -46,6 +46,7 @@
         const quickSwitch = await require.async('./client.quickswitch.js')
         const mobileShell = await require.async('./client.mobile.js')
         const chatFold = await require.async('./client.chatfold.js')
+        const serverSwitch = await require.async('./client.serverswitch.js')
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx, settings)
@@ -53,6 +54,9 @@
         /* 移动端沉浸只在启动期判定（instant: false）：关 = 完全不挂载。 */
         if (settings.isEnabled('mobile')) mobileShell.init(ctx)
         chatFold.init(ctx, settings)
+        /* 服务器切换（换心不换皮）：标题栏 ❤️ 按钮 + 面板 + 远程侧「返回」胶囊。
+           按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内。 */
+        serverSwitch.init(ctx, settings)
         ctx.effect(() => {
           const root = document.documentElement
           /* ── 运行模式判定 ──
@@ -116,6 +120,7 @@
           const THEME_SUN_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
           const THEME_MOON_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.5 5.5 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
           const MENU_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
+          const HEART_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 13.7C8 13.7 2.3 10.3 2.3 6.5C2.3 4.5 3.8 3.1 5.5 3.1C6.5 3.1 7.5 3.7 8 4.6C8.5 3.7 9.5 3.1 10.5 3.1C12.2 3.1 13.7 4.5 13.7 6.5C13.7 10.3 8 13.7 8 13.7Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
           const BELL_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8v2.2c0 .9-.4 1.7-1.1 2.2l-.3.3h10.4l-.3-.3c-.7-.5-1.1-1.3-1.1-2.2V6A3.8 3.8 0 0 0 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 12.2a1.7 1.7 0 0 0 3.2 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
           const themeButton = document.createElement('button')
           themeButton.type = 'button'
@@ -516,6 +521,7 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
                 ctx.sidebarRight.toggleExpanded()
               } },
+              { text: '切换服务器（换心不换皮）', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } },
               { text: '浏览器打开 Web 版', run: async () => {
                 /* host 半路由：经 dsh-app 代理转发（自动带会话 cookie）取回
                  * 带进程 token 的登录 URL，交给系统默认浏览器。 */
@@ -2021,6 +2027,7 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() !== undefined) ctx.sidebarRight.toggleExpanded()
               } },
               { title: '手机访问二维码', hint: '网络', run: () => { void showShare() } },
+              { title: '切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } },
               { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', feat: 'notify', run: () => cycleSoundMode() },
               { title: '标签工作区色标（当前：' + (wsColorOn() ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
               { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
@@ -2480,6 +2487,7 @@
             { id: 'sidebar-left', label: '左侧栏开关', icon: PANEL_LEFT_SVG, el: sidebarLeftButton },
             { id: 'sidebar-right', label: '右侧栏开关', icon: PANEL_RIGHT_SVG, el: sidebarRightButton },
             { id: 'mobile', label: '手机访问', icon: SHARE_WIFI_SVG, el: shareButton },
+            { id: 'switch', label: '切换服务器', icon: HEART_SVG, el: serverSwitch.button() },
             { id: 'theme', label: '主题切换', icon: THEME_SUN_SVG, el: themeButton },
             { id: 'menu', label: '菜单', icon: MENU_SVG, el: menuButton },
             { id: 'bell', label: '通知中心', icon: BELL_SVG, el: bellButton },

@@ -1,7 +1,7 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.4.0",
-  "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、侧栏细节",
+  "version": "1.5.0",
+  "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、服务器切换、侧栏细节",
   "type": "module",
   "license": "MIT",
   "author": "heartacker <heartacker@outlook.com>",
@@ -31,20 +31,24 @@
     "./client.chatwidth": "./client.chatwidth.js",
     "./client.quickswitch": "./client.quickswitch.js",
     "./client.chatfold": "./client.chatfold.js",
+    "./client.serverswitch": "./client.serverswitch.js",
     "./client.mobile": "./client.mobile.js",
     "./client.pinyin": "./client.pinyin.js",
     "./qrcode-vendor": "./qrcode-vendor.cjs",
+    "./serverswitch": "./serverswitch.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "serverswitch.js",
     "client.js",
     "client.styles.js",
     "client.settings.js",
     "client.chatwidth.js",
     "client.quickswitch.js",
     "client.chatfold.js",
+    "client.serverswitch.js",
     "client.mobile.js",
     "client.pinyin.js",
     "qrcode-vendor.cjs",
@@ -57,10 +61,11 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.chatfold.js && node --check client.mobile.js",
+    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.mobile.js",
     "test:forwarder": "node test/forwarder.mjs",
     "test:settings": "node test/settings.mjs",
-    "test": "npm run check && npm run test:forwarder && npm run test:settings"
+    "test:serverswitch": "node test/serverswitch.mjs",
+    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch"
   },
   "dsh": {
     "bundle": {
