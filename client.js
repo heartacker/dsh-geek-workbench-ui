@@ -2361,7 +2361,8 @@
           })
           outlinePanel.querySelector('.ref-btn').addEventListener('click', renderOutlinePanel)
           const outlineToggleBtn = outlinePanel.querySelector('.mclear')
-          outlineToggleBtn.addEventListener('click', toggleOutline)
+          /* 惰性闭包：toggleOutline 在下方才定义（TDZ），点击时才求值。 */
+          outlineToggleBtn.addEventListener('click', () => toggleOutline())
           /* 面板全高贴聊天列左缘（顶到滚动区顶、底到窗口底），把手只在收起态露出：
              左栏开合 / 窗口缩放 / 聊天宽度切换时跟随。 */
           const syncOutlinePlace = () => {
