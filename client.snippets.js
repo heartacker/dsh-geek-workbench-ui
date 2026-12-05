@@ -38,11 +38,24 @@
        未注入时回退大小写不敏感子串。 */
     let snMatcher = null
     /* client.js 宿主回调：closeModal 关旧模态、adoptModal 把新模态
-       登记进 modalBackdrop 供全局 closeModal / Esc 收口。 */
+       登记进 modalBackdrop 供全局 closeModal / Esc 收口、closeOthers
+       关兄弟浮层（菜单 / 监控 / 连接中心等）。
+       注意：绑定发生在 client.js 的桌面态 effect 里——darwin / 手机 /
+       窄窗口等被门控的模式 snHost 为 null，所以模态必须自带本地
+       关闭路径（snModalEl），不能只依赖宿主。 */
     let snHost = null
     let snSettings = null
     let snPop = null
     let snPopDispose = null
+    let snModalEl = null
+    /* 模态收口：本地优先（任何模式都能关），宿主兜底同步其 modalBackdrop。 */
+    const snDismissModal = () => {
+      if (snModalEl !== null) {
+        try { snModalEl.remove() } catch { /* 忽略 */ }
+        snModalEl = null
+      }
+      snHost?.closeModal?.()
+    }
 
     const snFilter = (text, q) => {
       if (q === '') return true
@@ -54,7 +67,9 @@
     const loadSnippets = () => {
       try {
         const raw = JSON.parse(localStorage.getItem(SNIP_KEY) || 'null')
-        if (Array.isArray(raw) && raw.length > 0) {
+        /* 存过就算空数组也尊重（用户删光了不复活默认）；只有从未存过 /
+           数据损坏才播种默认。 */
+        if (Array.isArray(raw)) {
           return raw
             .filter(s => typeof s?.title === 'string' && typeof s?.text === 'string')
             .map(s => ({ title: s.title, text: s.text, category: snCategoryOf(s) }))
@@ -66,11 +81,16 @@
       try { localStorage.setItem(SNIP_KEY, JSON.stringify(list)) } catch { /* 忽略 */ }
     }
     const snFeatOn = () => (snSettings === null ? true : snSettings.isEnabled('snippets'))
+    /* 官方输入区是 Lexical contenteditable（[data-lexical-editor]），
+       不是 textarea——快速切换器 / 手机模块同款选择器。 */
+    const composerEl = () => {
+      try { return document.querySelector('[data-lexical-editor]') } catch { return null }
+    }
     const focusComposer = () => {
-      try {
-        const area = document.querySelector('[data-slot="conversation.composer.bar"] textarea')
-        if (area !== null) area.focus()
-      } catch { /* 忽略 */ }
+      try { composerEl()?.focus() } catch { /* 忽略 */ }
+    }
+    const readComposerText = () => {
+      try { return String(composerEl()?.textContent ?? '').trim() } catch { return '' }
     }
     const insertSnippet = (text) => {
       snClosePopover()
@@ -186,6 +206,8 @@
       pickPage.append(catsRow, input, listEl, foot)
       input.addEventListener('input', () => { hi = 0; renderList() })
       input.addEventListener('keydown', (e) => {
+        /* 中文输入法组合态不拦截：Enter 是选词、↑↓ 是候选翻页。 */
+        if (e.isComposing) return
         if (e.key === 'Escape') { e.preventDefault(); snClosePopover(); focusComposer() }
         else if (e.key === 'ArrowDown') { e.preventDefault(); if (filtered.length > 0) { hi = (hi + 1) % filtered.length; renderList() } }
         else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length > 0) { hi = (hi - 1 + filtered.length) % filtered.length; renderList() } }
@@ -220,11 +242,8 @@
       grabBtn.textContent = '取输入框内容'
       grabBtn.title = '把当前输入框正文填入片段内容'
       grabBtn.addEventListener('click', () => {
-        try {
-          const area = document.querySelector('[data-slot="conversation.composer.bar"] textarea')
-          const val = area !== null ? String(area.value ?? '').trim() : ''
-          if (val !== '') { textIn.value = val; titleIn.focus() }
-        } catch { /* 输入框不可读 */ }
+        const val = readComposerText()
+        if (val !== '') { textIn.value = val; titleIn.focus(); syncSaveBtn() }
       })
       const cancelBtn = document.createElement('button')
       cancelBtn.type = 'button'
@@ -238,10 +257,17 @@
       saveBtn.addEventListener('click', () => { saveNew() })
       addRow.append(grabBtn, cancelBtn, saveBtn)
       addPage.append(headRow, textIn, addRow)
+      /* 保存按钮随两字段有效性启停（:disabled 样式已备）。 */
+      const syncSaveBtn = () => {
+        saveBtn.disabled = titleIn.value.trim() === '' || textIn.value.trim() === ''
+      }
+      titleIn.addEventListener('input', syncSaveBtn)
+      textIn.addEventListener('input', syncSaveBtn)
       const enterAdd = (prefill) => {
         titleIn.value = prefill?.title ?? ''
         textIn.value = prefill?.text ?? ''
         catIn.value = prefill?.category ?? (activeCat === '全部' ? SNIP_DEFAULT_CAT : activeCat)
+        syncSaveBtn()
         pickPage.hidden = true
         addPage.hidden = false
         if (titleIn.value === '') titleIn.focus()
@@ -272,6 +298,7 @@
         input.focus()
       }
       const onAddKey = (e) => {
+        if (e.isComposing) return
         if (e.key === 'Escape') { e.preventDefault(); exitAdd() }
         else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNew() }
         else if (e.key === 'Enter' && e.target === titleIn) {
@@ -315,6 +342,8 @@
         document.removeEventListener('pointerdown', onDoc, true)
         pop.remove()
       }
+      /* 分类 chips 先渲染（含 snLastCat 失效回退「全部」守卫），再渲染列表。 */
+      renderCats()
       renderList()
       input.focus()
     }
@@ -346,7 +375,8 @@
     /* ---- 管理模态（client.js 平移：搜 / 增 / 删 / 插入）---- */
     function snOpenModal() {
       snClosePopover()
-      snHost?.closeModal?.()
+      snDismissModal()
+      snHost?.closeOthers?.()
       let snippets = loadSnippets()
       const backdrop = document.createElement('div')
       backdrop.className = 'dsh-ctb-qs-backdrop'
@@ -361,6 +391,9 @@
       let hi = 0
       let filtered = snippets
       const insertFromModal = (text) => {
+        /* 先关模态再插入：预览版回归——模态 backdrop 会盖住刚插入正文
+           的输入框（原 client.js 实现即先 closeModal 再插入）。 */
+        snDismissModal()
         insertSnippet(text)
       }
       const renderList = () => {
@@ -432,15 +465,17 @@
       addBar.append(titleIn, catIn, textIn, addBtn)
       input.addEventListener('input', () => { hi = 0; renderList() })
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') { e.preventDefault(); snHost?.closeModal?.() }
+        if (e.isComposing) return
+        if (e.key === 'Escape') { e.preventDefault(); snDismissModal() }
         else if (e.key === 'ArrowDown') { e.preventDefault(); if (filtered.length > 0) { hi = (hi + 1) % filtered.length; renderList() } }
         else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length > 0) { hi = (hi - 1 + filtered.length) % filtered.length; renderList() } }
         else if (e.key === 'Enter') { e.preventDefault(); const pick = filtered[hi]; if (pick !== undefined) insertFromModal(pick.text) }
       })
-      backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) snHost?.closeModal?.() })
+      backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) snDismissModal() })
       box.append(input, listEl, addBar)
       backdrop.appendChild(box)
       document.body.appendChild(backdrop)
+      snModalEl = backdrop
       snHost?.adoptModal?.(backdrop)
       renderList()
       input.focus()

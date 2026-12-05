@@ -603,7 +603,7 @@
       '  position: relative;',
       '  overflow: hidden;',
       '  cursor: pointer;',
-      '  max-height: var(--dsh-cf-turn-preview-h, 132px);',
+      '  max-height: 132px;',
       '  border-radius: var(--dsw-radius-md, 10px);',
       '  margin-top: 10px !important;',
       '  margin-bottom: 10px !important;',

@@ -923,7 +923,7 @@
       form.querySelector('.cancel').addEventListener('click', () => { form.hidden = true; editingId = null })
       form.elements.type.addEventListener('change', syncFormType)
 
-      /* 智能粘贴——地址框：贴完整分享 URL（http://10.168.1.207:3080/?token=…）
+      /* 智能粘贴——地址框：贴完整分享 URL（http://192.0.2.10:3080/?token=…）
          一发全拆：地址归一成 host:port（去协议 / 查询 / 尾斜杠，与占位示例
          同形）、key 即时回填进 key 框（保存前可见可改）、名称空着时用 host
          预填；识别不了的文本不拦截，原样落下。 */

@@ -65,7 +65,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js",
+    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.pinyin.js && node --check qrcode-vendor.cjs",
     "test:forwarder": "node test/forwarder.mjs",
     "test:settings": "node test/settings.mjs",
     "test:serverswitch": "node test/serverswitch.mjs",

@@ -39,7 +39,7 @@
         descEn: 'Workspace dropdown at the front of the tab bar (requires tabs)' },
       { id: 'outline', group: 'ui', instant: true,
         zh: '对话轮次大纲', en: 'Turn outline',
-        descZh: '右侧「目录」把手与 Ctrl+Shift+O 抽屉：拼音过滤、含代码筛选',
+        descZh: '左缘「大纲」把手与 Ctrl+Shift+O 抽屉：一问一答、拼音过滤、含代码筛选',
         descEn: 'Floating outline drawer (Ctrl+Shift+O) with pinyin filter' },
       { id: 'sidebar-status', group: 'ui', instant: true,
         zh: '侧栏状态圈行尾化', en: 'Sidebar status dots',

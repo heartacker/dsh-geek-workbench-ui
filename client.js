@@ -2020,15 +2020,26 @@
               modalBackdrop = null
             }
           }
-          /* 片段库宿主接线：拼音匹配器 + 模态收口（openModal 内部调用）。 */
+          /* 片段库宿主接线：拼音匹配器 + 模态收口（openModal 内部调用）+
+             兄弟浮层关闭（模态打开时收掉菜单/监控/连接中心等，原
+             client.js 实现同款行为）。 */
           snippets.bindMatcher(matchQuery)
           snippets.bindHost({
             closeModal,
             adoptModal: (el) => { modalBackdrop = el },
+            closeOthers: () => {
+              closeMenu(); closeMonitor(); closeConnect(); closeSettings()
+              closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            },
           })
           const openCommandPalette = () => {
             closeModal()
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            /* 快速切换器 / 片段速选浮层在 modalBackdrop 单槽体系之外：
+               命令面板打开时一并收掉，避免叠层（快速切换器松 Ctrl 还会
+               误切会话）。 */
+            try { window.__dshCtbQuickSwitch?.close?.(false) } catch { /* 忽略 */ }
+            try { snippets.closePopover() } catch { /* 忽略 */ }
             /* feat 指向所属功能开关：关闭的功能不进命令列表。 */
             const commands = [
               { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', feat: 'outline', run: () => toggleOutline() },
@@ -2882,6 +2893,7 @@
             delete root.dataset.ctbScheme
             root.style.removeProperty('--dsh-ctb-tab-foot')
             root.style.removeProperty('--dsh-ctb-tab-border')
+            delete window.__dshCtbMode
             delete window.__dshCtbCycle
             delete window.__dshCtbCycleInfo
             tabsObserver.disconnect()

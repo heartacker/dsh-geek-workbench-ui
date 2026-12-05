@@ -148,12 +148,12 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
     APIPA: [{ address: '169.254.1.2', family: 'IPv4', internal: false }],
     '本地连接 2': [{ address: '172.16.17.39', family: 'IPv4', internal: false }],
     OrayBoxVpnEnt: [{ address: '172.16.2.155', family: 'IPv4', internal: false }],
-    WLAN: [{ address: '10.168.1.227', family: 'IPv4', internal: false }],
+    WLAN: [{ address: '10.1.1.227', family: 'IPv4', internal: false }],
   }
   /* 无配置：有多少可用网卡就显示多少（排除回环/APIPA/TUN fake-ip），物理局域网排第一。 */
   const auto = resolveNetworks({}, fakeIfaces)
   assert.deepEqual(Object.keys(auto), ['WLAN', '本地连接 2', 'OrayBoxVpnEnt'])
-  assert.equal(auto.WLAN.ip, '10.168.1.227')
+  assert.equal(auto.WLAN.ip, '10.1.1.227')
   assert.equal(auto.WLAN.port, 3080)
   assert.equal(auto['本地连接 2'].ip, '172.16.17.39')
   assert.equal(auto.OrayBoxVpnEnt.ip, '172.16.2.155')
@@ -167,7 +167,7 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   }, fakeIfaces)
   assert.deepEqual(Object.keys(withOverrides), ['lan', '本地连接 2', 'OrayBoxVpnEnt'])
   assert.equal(withOverrides.lan.label, 'WiFi')
-  assert.equal(withOverrides.lan.ip, '10.168.1.227')
+  assert.equal(withOverrides.lan.ip, '10.1.1.227')
   assert.equal(withOverrides.offline, undefined)
   console.log('ok  resolveNetworks (全量网卡枚举 + 配置覆盖)')
 }

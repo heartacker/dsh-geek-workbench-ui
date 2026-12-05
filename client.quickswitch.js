@@ -222,7 +222,7 @@
           searchInput.focus()
         }
         /* 唤出入口暴露给菜单 / 命令面板（清理时回收，防 HMR 幽灵）。 */
-        window.__dshCtbQuickSwitch = { open }
+        window.__dshCtbQuickSwitch = { open, close: (commit) => close(commit) }
         const onKey = (e) => {
           if (e.isComposing) return
           /* 功能开关：quickswitch 关闭时不响应唤出键（面板开着时导航键照常，

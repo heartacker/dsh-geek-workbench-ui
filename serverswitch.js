@@ -352,7 +352,9 @@ async function resolveTargetUrl(ctx, id, file = STATE_FILE) {
   if (entry === undefined) return { error: '未知服务器 ' + id, status: 404 }
   const resolved = resolveStoredToken(entry)
   if (resolved.error !== undefined) return { error: resolved.error, reason: resolved.reason, status: 409 }
-  const url = new URL(entry.url)
+  /* 手改 state 文件可能写入非法 URL：此处兜底，不让 async 路由裸抛。 */
+  let url
+  try { url = new URL(entry.url) } catch { return { error: '服务器地址无效（' + entry.label + '）', reason: 'bad-url', status: 409 } }
   url.search = 'token=' + encodeURIComponent(resolved.token)
   return { url: url.href, label: entry.label }
 }
@@ -447,7 +449,13 @@ export function apply(ctx) {
         sendJson(res, 200, { ...result, hint: preflightHint(result) })
         return
       }
-      const url = new URL(entry.url)
+      /* 手改 state 文件可能写入非法 URL：兜底成预检失败而非裸抛。 */
+      let url
+      try { url = new URL(entry.url) } catch {
+        const result = { ok: false, reason: 'bad-url', error: '服务器地址无效' }
+        sendJson(res, 200, { ...result, hint: preflightHint(result) })
+        return
+      }
       url.search = 'token=' + encodeURIComponent(resolved.token)
       const result = await preflightUrl(url.href)
       sendJson(res, 200, { ...result, hint: preflightHint(result) })
