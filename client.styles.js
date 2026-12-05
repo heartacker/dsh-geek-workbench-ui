@@ -51,7 +51,7 @@
       '  -webkit-app-region: no-drag;',
       '}',
       '.dsh-ctb-settings[hidden] { display: none }',
-      /* 面板主体可滚动：功能开关 + 标题栏控件两组同住。 */
+      /* 面板主体可滚动：偏好 + 功能开关 + 标题栏控件三组同住。 */
       '.dsh-ctb-settings .sbody { max-height: min(430px, 62vh); overflow-y: auto; }',
       '.dsh-ctb-settings .sbody .label.gl { padding: 6px 10px 2px; font-size: 10px; }',
       '.dsh-ctb-settings .stag {',

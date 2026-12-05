@@ -5,8 +5,8 @@
  * 1. 控件条：标题栏右侧 [左栏][右栏][手机访问][主题][菜单][⚙设置]，fixed + no-drag，
  *    与 preload 标题菜单同规范。
  * 2. 会话 Tab 条 + 工作区下拉 + 监控面板 + 通知闭环 + Ctrl+Tab 快速切换器 + 输入历史。
- * 3. 下拉菜单：导航（ctx.layout：selectPanel/toggleSidebar）+ 外观（ctx.theme：
- *    浅色/深色/跟随系统）+ 聊天宽度五档 + 通知开关。
+ * 3. 下拉菜单：导航与一次性动作（设置类偏好开关收进 ⚙ 设置中心，菜单不再改偏好）。
+ * 4. 设置中心：偏好（主题 / 聊天宽度 / 提示音）+ 功能开关 + 标题栏控件显隐排序。
  *
  * 扩展：在 sections 数组里加一项即可挂自己的动作。
  */
@@ -97,6 +97,17 @@
             root.style.setProperty('--dsh-windows-titlebar-height',
               mode === 'wco' ? 'env(titlebar-area-height, 40px)' : '40px')
           }
+          /* ---- 幽灵实例清扫（自愈）----
+             HMR 窗口期若某次装载在 effect 中途抛错（尚未返回清理函数），
+             已挂载的 DOM 会永久滞留、无人回收——代码改到一半的中间态最
+             易触发，表现为标题栏 / Tab 条整条重复叠放。挂载前把所有插件
+             根元素连根拔掉：正常 HMR 的旧实例先经清理函数退场（此处扫
+             不到任何东西），只有残根会被清掉，坏重载不再叠加。 */
+          for (const ghost of document.querySelectorAll(
+            '.dsh-ctb-bar, .dsh-ctb-tabs, .dsh-ctb-menu, .dsh-ctb-wsmenu, .dsh-ctb-share, '
+            + '.dsh-ctb-settings, .dsh-ctb-tabmenu, .dsh-ctb-monitor, .dsh-ctb-outline-rail, '
+            + '.dsh-ctb-outline-panel, style[data-plugin="dsh-geek-workbench-ui"]',
+          )) ghost.remove()
           const element = document.createElement('style')
           element.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
           element.textContent = CSS
@@ -135,27 +146,12 @@
             themeButton.title = scheme === 'dark' ? '当前深色 · 点击切换浅色' : '当前浅色 · 点击切换深色'
             /* 自挂主题标记：深色专属描边校准等 CSS 作用域用。 */
             document.documentElement.dataset.ctbScheme = scheme
-            syncMenuChecks()
+            syncPrefChecks() /* 设置中心偏好行同步复勾 */
           }
           themeButton.addEventListener('click', () => {
             const scheme = ctx.theme.getTheme().active.colorScheme
             ctx.theme.setTheme(scheme === 'dark' ? 'light' : 'dark')
           })
-
-          /* ---- 聊天宽度（已收进 ☰ 菜单「宽度」节；dsh-chat-width 集成面）---- */
-          const widthCheckItems = []
-          const syncWidthButton = () => {
-            const api = window.__dshChatWidth
-            if (api === undefined) {
-              for (const item of widthCheckItems) item.removeAttribute('data-on')
-              return
-            }
-            const mode = api.activeMode()
-            for (const item of widthCheckItems) {
-              if (item.dataset.value === mode.id) item.setAttribute('data-on', '')
-              else item.removeAttribute('data-on')
-            }
-          }
 
           /* ---- 顶层按钮：左右侧栏切换（VS Code 风格面板图标）----
              左栏走 ctx.layout.toggleSidebar；右栏走 ctx.sidebarRight.
@@ -225,7 +221,6 @@
             menu.hidden = !menu.hidden
             menuButton.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true')
             if (!menu.hidden) {
-              syncWidthButton()
               const rect = menuButton.getBoundingClientRect()
               const width = menu.getBoundingClientRect().width
               menu.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px'
@@ -433,16 +428,12 @@
           }
           wsButton.addEventListener('click', toggleWsMenu)
 
-          const checkItems = []
-          const notifyCheckItems = []
-          const wsColorCheckItems = []
           /* 通知开关与标签色标已收编进设置模块（旧散键 dsh-ctb-notify /
              dsh-ctb-wscolor 由 settings 一次性迁移），读取一律走 isEnabled。 */
           const notifyOn = () => settings.isEnabled('notify')
           const wsColorOn = () => settings.isEnabled('ws-color')
           const toggleWsColor = () => {
             settings.toggle('ws-color')
-            syncMenuChecks()
             lastLayoutKey = ''
             renderTabs()
           }
@@ -456,6 +447,7 @@
             soundMode = next
             try { localStorage.setItem('dsh-ctb-sound', next) } catch { /* 忽略 */ }
             renderMonitor()
+            syncPrefChecks() /* 设置中心偏好行同步复勾 */
           }
           const cycleSoundMode = () => {
             setSoundMode(soundMode === 'pending' ? 'all' : soundMode === 'all' ? 'off' : 'pending')
@@ -490,29 +482,15 @@
               setTimeout(() => { try { void ac.close() } catch { /* 忽略 */ } }, 600)
             } catch { /* 音频不可用 */ }
           }
-          const syncMenuChecks = () => {
-            const preference = ctx.theme.getTheme().preference
-            for (const item of checkItems) {
-              if (item.dataset.value === preference) item.setAttribute('data-on', '')
-              else item.removeAttribute('data-on')
-            }
-            for (const item of notifyCheckItems) {
-              if (notifyOn()) item.setAttribute('data-on', '')
-              else item.removeAttribute('data-on')
-            }
-            for (const item of wsColorCheckItems) {
-              if (wsColorOn()) item.setAttribute('data-on', '')
-              else item.removeAttribute('data-on')
-            }
-          }
-
           /** 菜单分区定义：加自己的动作就在这里加一项；feat 指向所属功能
-              开关（settings 注册表 id），功能关闭时入口一起消失。 */
+              开关（settings 注册表 id），功能关闭时入口一起消失。
+              菜单只放导航与一次性动作——设置类偏好（主题 / 宽度 / 提示音）
+              统一收进 ⚙ 设置中心「偏好」分区，就地快捷按钮照旧。 */
           const sections = [
             { label: '导航', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
               { text: '快速切换器（Ctrl+Tab · 浏览器 Ctrl+`）', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
-              { text: '设置中心（功能开关 / 标题栏显隐）', run: () => { toggleSettings() } },
+              { text: '设置中心（偏好 / 功能开关 / 标题栏显隐）', run: () => { toggleSettings() } },
               { text: '对话大纲（Ctrl+Shift+O）', feat: 'outline', run: () => { toggleOutline() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', feat: 'snippets', run: () => { openSnippetModal() } },
               { text: '跳到下一个待交互 / 未读（Alt+N）', feat: 'notify', run: () => { jumpNextAttention() } },
@@ -557,31 +535,11 @@
                 showToast(n > 0 ? '已展开 ' + String(n) + ' 轮' : '当前没有已折叠的轮次')
               } },
             ] },
-            { label: '外观', items: [
-              { text: '浅色', theme: 'light' },
-              { text: '深色', theme: 'dark' },
-              { text: '跟随系统', theme: 'system' },
-              { text: '标签工作区色标', wsColor: true },
-            ] },
-            { label: '宽度', feat: 'chatwidth', items: [
-              { text: '默认', width: 'default' },
-              { text: '1080', width: '1080' },
-              { text: '1200', width: '1200' },
-              { text: '1440', width: '1440' },
-              { text: '全宽', width: 'full' },
-            ] },
-            { label: '通知', items: [
-              { text: '任务完成系统通知', notify: true },
-            ] },
           ]
 
-          /* 菜单内容可重建：功能开关变化时关闭的功能连入口一起消失
-             （勾选状态数组随之重填，syncMenuChecks / syncWidthButton 复刷）。 */
+          /* 菜单内容可重建：功能开关变化时关闭的功能连入口一起消失。
+             菜单项全是纯动作（无勾选态），点击即执行并关闭。 */
           const renderMenu = () => {
-            checkItems.length = 0
-            widthCheckItems.length = 0
-            notifyCheckItems.length = 0
-            wsColorCheckItems.length = 0
             menu.replaceChildren()
             for (const section of sections) {
               if (section.feat !== undefined && !settings.isEnabled(section.feat)) continue
@@ -595,45 +553,14 @@
                 row.type = 'button'
                 row.className = 'item'
                 row.setAttribute('role', 'menuitem')
-                const check = document.createElement('span')
-                check.className = 'check'
-                check.textContent = '✓'
-                const text = document.createElement('span')
-                text.textContent = item.text
-                row.append(check, text)
-                if (item.theme !== undefined) {
-                  row.dataset.value = item.theme
-                  checkItems.push(row)
-                  row.addEventListener('click', () => { ctx.theme.setTheme(item.theme); closeMenu() })
-                } else if (item.width !== undefined) {
-                  row.dataset.value = item.width
-                  widthCheckItems.push(row)
-                  row.addEventListener('click', () => {
-                    window.__dshChatWidth?.setMode(item.width)
-                    syncWidthButton()
-                    closeMenu()
-                  })
-                } else if (item.wsColor === true) {
-                  wsColorCheckItems.push(row)
-                  row.addEventListener('click', () => { toggleWsColor(); closeMenu() })
-                } else if (item.notify === true) {
-                  notifyCheckItems.push(row)
-                  row.addEventListener('click', () => {
-                    settings.toggle('notify')
-                    syncMenuChecks()
-                    closeMenu()
-                  })
-                } else {
-                  row.addEventListener('click', () => {
-                    try { item.run() } catch (error) { console.warn('titlebar-tools:', error) }
-                    closeMenu()
-                  })
-                }
+                row.textContent = item.text
+                row.addEventListener('click', () => {
+                  try { item.run() } catch (error) { console.warn('titlebar-tools:', error) }
+                  closeMenu()
+                })
                 menu.appendChild(row)
               }
             }
-            syncMenuChecks()
-            syncWidthButton()
           }
           renderMenu()
           /* ---- 顶层按钮：手机访问 ----
@@ -2014,7 +1941,7 @@
                 const n = window.__dshChatFold?.expandAll() ?? 0
                 showToast(n > 0 ? '已展开 ' + String(n) + ' 轮' : '当前没有已折叠的轮次')
               } },
-              { title: '设置中心：功能开关 / 标题栏控件', hint: '外观', run: () => toggleSettings() },
+              { title: '设置中心：偏好 / 功能开关 / 标题栏控件', hint: '外观', run: () => toggleSettings() },
               { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { title: '导出当前对话为 Markdown (.md)', hint: '导出', feat: 'export', run: () => exportConversationMarkdown() },
               { title: '复制最后一条完整回答', hint: '导出', feat: 'export', run: () => copyLastReply() },
@@ -2034,11 +1961,11 @@
               ...(serverSwitch.supported() ? [{ title: '切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } }] : []),
               { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', feat: 'notify', run: () => cycleSoundMode() },
               { title: '标签工作区色标（当前：' + (wsColorOn() ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
-              { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncWidthButton() } },
-              { title: '聊天宽度：1080', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1080'); syncWidthButton() } },
-              { title: '聊天宽度：1200', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1200'); syncWidthButton() } },
-              { title: '聊天宽度：1440', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1440'); syncWidthButton() } },
-              { title: '聊天宽度：全宽', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('full'); syncWidthButton() } },
+              { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncPrefChecks() } },
+              { title: '聊天宽度：1080', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1080'); syncPrefChecks() } },
+              { title: '聊天宽度：1200', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1200'); syncPrefChecks() } },
+              { title: '聊天宽度：1440', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('1440'); syncPrefChecks() } },
+              { title: '聊天宽度：全宽', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('full'); syncPrefChecks() } },
               { title: '回到对话', hint: '导航', run: () => ctx.layout.selectPanel(null) },
               { title: '打开插件页', hint: '导航', run: () => ctx.layout.selectPanel('plugins') },
             ].filter(c => c.feat === undefined || settings.isEnabled(c.feat))
@@ -2441,8 +2368,10 @@
           document.body.appendChild(outlineRail)
           document.body.appendChild(outlinePanel)
 
-          /* ---- 设置中心：功能开关 + 标题栏控件显隐 + 排序 ----
+          /* ---- 设置中心：偏好 + 功能开关 + 标题栏控件显隐排序 ----
              控件条右端 ⚙ 呼出，☰ 菜单 / Ctrl+Shift+P 也可打开。
+             偏好分区 = 持久化偏好值（主题 / 聊天宽度 / 提示音）的唯一面板
+             入口（☰ 菜单不再改偏好；就地快捷按钮照旧直切）；
              功能开关走 settings 模块（dsh-ctb-features，即时生效）；
              控件显隐 / 排序存 localStorage（dsh-ctb-strip：hidden + order），
              无效/未配置回退全量默认——就算把 ⚙ 和 ☰ 都藏起来，命令面板
@@ -2451,7 +2380,7 @@
           const settingsButton = document.createElement('button')
           settingsButton.type = 'button'
           settingsButton.innerHTML = SLIDERS_SVG
-          settingsButton.title = '设置中心（功能开关 / 标题栏显隐）'
+          settingsButton.title = '设置中心（偏好 / 功能开关 / 标题栏显隐）'
           settingsButton.setAttribute('aria-haspopup', 'dialog')
           settingsButton.setAttribute('aria-expanded', 'false')
           const stripControls = [
@@ -2497,7 +2426,7 @@
               if (c !== undefined) bar.appendChild(c.el)
             }
           }
-          /* ---- 设置中心弹层：上半功能开关（settings 注册表），下半标题栏控件 ---- */
+          /* ---- 设置中心弹层：上偏好，中功能开关（settings 注册表），下标题栏控件 ---- */
           const settingsPanel = document.createElement('div')
           settingsPanel.className = 'dsh-ctb-settings'
           settingsPanel.setAttribute('role', 'dialog')
@@ -2505,6 +2434,8 @@
           settingsPanel.innerHTML = [
             '<div class="label">设置中心</div>',
             '<div class="sbody">',
+            '  <div class="label gl">偏好</div>',
+            '  <div class="slist prefs"></div>',
             '  <div class="label gl">功能开关</div>',
             '  <div class="slist feats"></div>',
             '  <div class="label gl">标题栏控件</div>',
@@ -2517,6 +2448,88 @@
           ].join('')
           const settingsList = settingsPanel.querySelector('.slist.strip')
           const featList = settingsPanel.querySelector('.slist.feats')
+          /* ---- 偏好分区：持久化偏好值的唯一面板入口（单选 ✓ 标当前值）。
+             三组：主题 / 聊天宽度 / 提示音；feat 指向功能开关（关闭时整组
+             隐藏）；与标题栏主题按钮、会话头宽度按钮、通知中心提示音按钮
+             及命令面板双向同步（syncPrefChecks 统一复勾）。 ---- */
+          const prefList = settingsPanel.querySelector('.slist.prefs')
+          const prefThemeItems = []
+          const prefWidthItems = []
+          const prefSoundItems = []
+          const prefText = (zh, en) => (settings.lang() === 'en' ? en : zh)
+          const prefGroups = () => [
+            { kind: 'theme', label: prefText('主题', 'Theme'), items: [
+              { id: 'light', label: prefText('浅色', 'Light') },
+              { id: 'dark', label: prefText('深色', 'Dark') },
+              { id: 'system', label: prefText('跟随系统', 'System') },
+            ] },
+            { kind: 'width', label: prefText('聊天宽度', 'Chat width'), feat: 'chatwidth', items: [
+              { id: 'default', label: prefText('默认', 'Default') },
+              { id: '1080', label: '1080' },
+              { id: '1200', label: '1200' },
+              { id: '1440', label: '1440' },
+              { id: 'full', label: prefText('全宽', 'Full') },
+            ] },
+            { kind: 'sound', label: prefText('提示音', 'Alert sound'), feat: 'notify', items: [
+              { id: 'pending', label: prefText('仅待交互响', 'Pending only') },
+              { id: 'all', label: prefText('全部响', 'All') },
+              { id: 'off', label: prefText('静音', 'Mute') },
+            ] },
+          ]
+          const prefValue = (kind) => {
+            if (kind === 'theme') { try { return ctx.theme.getTheme().preference } catch { return 'system' } }
+            if (kind === 'width') return window.__dshChatWidth?.activeMode()?.id ?? 'default'
+            return soundMode
+          }
+          const setPrefValue = (kind, id) => {
+            if (kind === 'theme') { try { ctx.theme.setTheme(id) } catch { /* 忽略 */ } }
+            else if (kind === 'width') window.__dshChatWidth?.setMode(id)
+            else setSoundMode(id)
+          }
+          const syncPrefChecks = () => {
+            for (const [kind, items] of [['theme', prefThemeItems], ['width', prefWidthItems], ['sound', prefSoundItems]]) {
+              const current = prefValue(kind)
+              for (const item of items) {
+                if (item.dataset.value === current) item.setAttribute('data-on', '')
+                else item.removeAttribute('data-on')
+              }
+            }
+          }
+          const renderPrefRows = () => {
+            prefThemeItems.length = 0
+            prefWidthItems.length = 0
+            prefSoundItems.length = 0
+            prefList.replaceChildren()
+            for (const group of prefGroups()) {
+              if (group.feat !== undefined && !settings.isEnabled(group.feat)) continue
+              const gl = document.createElement('div')
+              gl.className = 'label gl'
+              gl.textContent = group.label
+              prefList.appendChild(gl)
+              for (const opt of group.items) {
+                const row = document.createElement('div')
+                row.className = 'srow'
+                const main = document.createElement('button')
+                main.type = 'button'
+                main.className = 'smain'
+                main.dataset.value = opt.id
+                const check = document.createElement('span')
+                check.className = 'check'
+                check.textContent = '✓'
+                const label = document.createElement('span')
+                label.className = 'slabel'
+                label.textContent = opt.label
+                main.append(check, label)
+                main.addEventListener('click', () => { setPrefValue(group.kind, opt.id); syncPrefChecks() })
+                row.appendChild(main)
+                prefList.appendChild(row)
+                if (group.kind === 'theme') prefThemeItems.push(main)
+                else if (group.kind === 'width') prefWidthItems.push(main)
+                else prefSoundItems.push(main)
+              }
+            }
+            syncPrefChecks()
+          }
           /* 功能开关行：点击即切换（DOM 联动由 settings 订阅广播驱动）；
              instant: false 的功能标注「刷新生效」，改动后标签变「点击刷新」。 */
           const loadedFeat = new Map(settings.FEATURES.map(f => [f.id, settings.isEnabled(f.id)]))
@@ -2623,7 +2636,11 @@
             stripOrder = stripIds.slice()
             try { localStorage.removeItem(STRIP_KEY) } catch { /* 忽略 */ }
             settings.reset() /* 订阅广播 → applyFeatureStates 全量联动 */
+            setPrefValue('theme', 'system') /* 偏好回默认：主题 / 宽度 / 提示音 */
+            setPrefValue('width', 'default')
+            setPrefValue('sound', 'pending')
             applyStripLayout()
+            renderPrefRows()
             renderSettingsRows()
             renderFeatureRows()
           })
@@ -2636,6 +2653,7 @@
             settingsPanel.hidden = !settingsPanel.hidden
             settingsButton.setAttribute('aria-expanded', settingsPanel.hidden ? 'false' : 'true')
             if (!settingsPanel.hidden) {
+              renderPrefRows()
               renderSettingsRows()
               renderFeatureRows()
               const rect = settingsButton.getBoundingClientRect()
@@ -2669,9 +2687,9 @@
             if (off('outline')) setOutlinePinned(false)
             if (off('notify')) closeMonitor()
             renderMenu()
+            renderPrefRows()
             lastLayoutKey = ''
             renderTabs()
-            syncWidthButton()
             syncTabsRight()
           }
           const stopSettingsSync = settings.subscribe(applyFeatureStates)
@@ -2723,7 +2741,7 @@
           barResizeObserver.observe(bar)
           window.addEventListener('resize', syncTabsRight)
           syncTabsRight()
-          applyFeatureStates() /* 功能开关初始落地：显隐 / 菜单过滤 / chatwidth 还原 */
+          applyFeatureStates() /* 功能开关初始落地：显隐 / 菜单与偏好行 / chatwidth 还原 */
           document.body.appendChild(menu)
           document.body.appendChild(wsMenu)
           document.body.appendChild(sharePanel)
@@ -2732,11 +2750,10 @@
 
 
           let stopWidthSync
-          try { stopWidthSync = window.__dshChatWidth?.subscribe(syncWidthButton) } catch (_error) { /* chat-width 未挂载 */ }
+          try { stopWidthSync = window.__dshChatWidth?.subscribe(syncPrefChecks) } catch (_error) { /* chat-width 未挂载 */ }
           const stopThemeSync = ctx.on('theme/change', syncThemeButton)
           const stopTabSkinSync = ctx.on('theme/change', syncTabSkin)
           syncThemeButton()
-          syncWidthButton()
           updateWsButton()
           const winTitleTimers = [
             setTimeout(syncWinTitle, 1200), /* 水合竞态兜底：列表晚到也能刷对 */
