@@ -46,6 +46,7 @@
         const quickSwitch = await require.async('./client.quickswitch.js')
         const mobileShell = await require.async('./client.mobile.js')
         const chatFold = await require.async('./client.chatfold.js')
+        const transcript = await require.async('./client.transcript.js')
         const serverSwitch = await require.async('./client.serverswitch.js')
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
@@ -53,7 +54,7 @@
         quickSwitch.init(ctx, PY, settings)
         /* 移动端沉浸只在启动期判定（instant: false）：关 = 完全不挂载。 */
         if (settings.isEnabled('mobile')) mobileShell.init(ctx)
-        chatFold.init(ctx, settings)
+        chatFold.init(ctx, settings, transcript)
         /* 服务器切换（换心不换皮）：标题栏 ❤️ 按钮 + 面板 + 远程侧「返回」胶囊。
            按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内；
            桌面壳（dshDesktop 桥可用）经官方 webview 租约同窗内嵌目标实例
@@ -542,19 +543,18 @@
               { text: '通知中心（监控 / 问答）', feat: 'notify', run: () => { toggleMonitor() } },
             ] },
             { label: '问答折叠', feat: 'chat-fold', items: [
-              { text: '全部折叠长消息（预览模式）', run: () => {
+              { text: '全部折叠（轮次概览）', run: () => {
                 const api = window.__dshChatFold
                 if (api === undefined) { showToast('问答折叠模块未就绪'); return }
                 const n = api.collapseAll()
-                const total = api.counts().foldable
-                showToast(n > 0 ? '已折叠 ' + String(n) + ' 条长消息'
-                  : total > 0 ? '长消息均已折叠' : '当前没有可折叠的长消息')
+                showToast(n > 0 ? '已折叠 ' + String(n) + ' 轮（点预览行展开单轮）'
+                  : '当前会话没有可折叠的轮次')
               } },
-              { text: '全部展开长消息', run: () => {
+              { text: '全部展开', run: () => {
                 const api = window.__dshChatFold
                 if (api === undefined) { showToast('问答折叠模块未就绪'); return }
                 const n = api.expandAll()
-                showToast(n > 0 ? '已展开 ' + String(n) + ' 条长消息' : '当前没有已折叠的长消息')
+                showToast(n > 0 ? '已展开 ' + String(n) + ' 轮' : '当前没有已折叠的轮次')
               } },
             ] },
             { label: '外观', items: [
@@ -2006,13 +2006,13 @@
             /* feat 指向所属功能开关：关闭的功能不进命令列表。 */
             const commands = [
               { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', feat: 'outline', run: () => toggleOutline() },
-              { title: '问答折叠：全部折叠长消息', hint: '折叠', feat: 'chat-fold', run: () => {
+              { title: '问答折叠：全部折叠（轮次概览）', hint: '折叠', feat: 'chat-fold', run: () => {
                 const n = window.__dshChatFold?.collapseAll() ?? 0
-                showToast(n > 0 ? '已折叠 ' + String(n) + ' 条长消息' : '当前没有可折叠的长消息')
+                showToast(n > 0 ? '已折叠 ' + String(n) + ' 轮（点预览行展开单轮）' : '当前会话没有可折叠的轮次')
               } },
-              { title: '问答折叠：全部展开长消息', hint: '折叠', feat: 'chat-fold', run: () => {
+              { title: '问答折叠：全部展开', hint: '折叠', feat: 'chat-fold', run: () => {
                 const n = window.__dshChatFold?.expandAll() ?? 0
-                showToast(n > 0 ? '已展开 ' + String(n) + ' 条长消息' : '当前没有已折叠的长消息')
+                showToast(n > 0 ? '已展开 ' + String(n) + ' 轮' : '当前没有已折叠的轮次')
               } },
               { title: '设置中心：功能开关 / 标题栏控件', hint: '外观', run: () => toggleSettings() },
               { title: '打开快速切换器', hint: 'Ctrl+Tab / Ctrl+`', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
@@ -2192,45 +2192,10 @@
             input.focus()
           }
 
-          /* ---- 对话轮次收集与快照导出（大纲 / 导出 / 复制共用） ---- */
-          const collectConversationTurns = () => {
-            const scrollEl = document.querySelector('[data-conversation-scroll]')
-            if (scrollEl === null) return []
-            /* 官方 chat flow 行（只认 data 属性——官方构建的 class 名带哈希不可依赖）：
-               user / steering = 用户输入（大纲父节点，导出记「用户」）；
-               assistant-step 的 response 分区 = AI 结论文本（记「助手」）；
-               工具组行（data-chat-group-key）与其余 flow 行 = 过程子节点；
-               turn-process（「工作了 X」折叠钮）/ turn-tail（操作行）/
-               reasoning 分区（推理归官方过程折叠）跳过。
-               textContent 而非 innerText：display:none 的官方折叠行也有全文，
-               且避免逐行强制回流。 */
-            const rows = [...scrollEl.querySelectorAll('[data-chat-flow-kind], [data-chat-group-key]')]
-            const turns = []
-            for (const el of rows) {
-              if (el.closest('[data-composer-seat]') !== null) continue
-              const kind = el.getAttribute('data-chat-flow-kind') ?? ''
-              const part = el.getAttribute('data-chat-group-part') ?? ''
-              if (kind === 'turn-process' || kind === 'turn-tail') continue
-              if (kind === 'assistant-step' && part === 'reasoning') continue
-              const text = (el.textContent ?? '').trim()
-              if (text.length === 0) continue
-              const role = kind === 'user' || kind === 'steering' ? 'user'
-                : kind === 'assistant-step' ? 'assistant' : ''
-              const hasCode = el.querySelector('pre, code') !== null
-              turns.push({ el, role, text, hasCode })
-            }
-            if (turns.length > 0) return turns
-            /* 回退：非 chat 目标（无 flow 标注）沿用直接子块扫描。 */
-            const chatRoot = scrollEl.querySelector('[data-conversation-content]') ?? scrollEl
-            const blocks = [...chatRoot.children]
-              .filter(el => !el.hasAttribute('data-composer-seat') && (el.textContent ?? '').trim().length > 0)
-            return blocks.map(el => ({
-              el,
-              role: '',
-              text: (el.textContent ?? '').trim(),
-              hasCode: el.querySelector('pre, code') !== null,
-            }))
-          }
+          /* ---- 对话轮次收集（大纲 / 导出 / 复制共用）：委托共享转录引擎 ----
+             client.transcript.js：官方 DOM → 规范化行 → 按轮分组的唯一采集层，
+             与问答折叠同源，官方聊天渲染器改版时只修一处。 */
+          const collectConversationTurns = (root) => transcript.collectConversationTurns(root)
           const exportConversationMarkdown = () => {
             const turns = collectConversationTurns()
             if (turns.length === 0) { showToast('当前没有可导出的对话内容'); return }
@@ -2303,6 +2268,8 @@
             const filtering = outlineQuery !== '' || outlineCodeOnly
             const match = t => (!outlineCodeOnly || t.hasCode) && (outlineQuery === '' || matchQuery(t.text, outlineQuery))
             const gotoTurn = (t) => {
+              /* 轮次概览中先展开该轮，隐藏行才能滚动定位。 */
+              try { window.__dshChatFold?.revealTurn?.(t.el) } catch { /* 概览未启用无妨 */ }
               t.el.scrollIntoView({ behavior: 'smooth', block: 'start' })
               const prevOutline = t.el.style.outline
               t.el.style.outline = '1.5px solid var(--dsw-alias-state-business-primary)'
