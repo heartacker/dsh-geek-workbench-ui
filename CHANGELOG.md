@@ -3,6 +3,26 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.10.0] - 2026-12-05
+
+### 新增
+
+- **Prompt 片段库内嵌输入行**：官方 `conversation.input.right` 插槽
+  （composer 工具行、**模型选择器左边**）注册「片段」触发按钮——
+  点击弹出锚定速选浮层（搜索 + ↑↓ 选行 + Enter 插入），从触发按钮
+  向上展开、右缘对齐；点击列表或 Enter 即插入输入框（走
+  `__dshCtbInsertText`：追加正文 + 草稿联动 + 光标置尾），焦点自动
+  回到输入框；浮层挂 `document.body`（composer 自带变换包含，固定层
+  必须传送门出去，官方槽位说明原文如此）；外部点击 / Esc 收口；
+  底部「管理全库」跳转管理模态；搜索复用命令面板的拼音首字母匹配。
+
+### 变更
+
+- 片段库拆为独立 chunk `client.snippets.js`（存储 + 管理模态 +
+  槽位触发 + 速选浮层），管理模态从 client.js 平移、行为不变
+  （Ctrl+Shift+K / ☰ 菜单 / 命令面板入口照旧）；client.js 净减约
+  100 行。
+
 ## [1.9.1] - 2026-12-05
 
 ### 变更

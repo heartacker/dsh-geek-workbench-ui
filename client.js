@@ -48,6 +48,10 @@
         const chatFold = await require.async('./client.chatfold.js')
         const transcript = await require.async('./client.transcript.js')
         const serverSwitch = await require.async('./client.serverswitch.js')
+        /* 片段库：composer 工具行内嵌触发（conversation.input.right 槽位，
+           模型选择器左边）+ 锚定速选浮层 + 管理模态（原 client.js 平移）。 */
+        const snippets = await require.async('./client.snippets.js')
+        snippets.init(ctx, settings)
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx, settings)
@@ -489,7 +493,7 @@
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
               { text: '快速切换器（Ctrl+Tab）', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { text: '对话大纲（Ctrl+Shift+O）', feat: 'outline', run: () => { toggleOutline() } },
-              { text: 'Prompt 片段库（Ctrl+Shift+K）', feat: 'snippets', run: () => { openSnippetModal() } },
+              { text: 'Prompt 片段库（Ctrl+Shift+K）', feat: 'snippets', run: () => { snippets.openModal() } },
               { text: '下一待交互 / 未读（Alt+N）', feat: 'notify', run: () => { jumpNextAttention() } },
             ] },
             { label: '页面 · 面板', col: 'r', items: [
@@ -2016,6 +2020,12 @@
               modalBackdrop = null
             }
           }
+          /* 片段库宿主接线：拼音匹配器 + 模态收口（openModal 内部调用）。 */
+          snippets.bindMatcher(matchQuery)
+          snippets.bindHost({
+            closeModal,
+            adoptModal: (el) => { modalBackdrop = el },
+          })
           const openCommandPalette = () => {
             closeModal()
             closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
@@ -2036,7 +2046,7 @@
               { title: '复制最后一条完整回答', hint: '导出', feat: 'export', run: () => copyLastReply() },
               { title: '跳到下一个待交互 / 未读会话', hint: 'Alt+N', feat: 'notify', run: () => jumpNextAttention() },
               { title: '打开通知中心（监控 / 问答）', hint: '通知', feat: 'notify', run: () => toggleMonitor() },
-              { title: '打开 Prompt 片段库', hint: 'Ctrl+Shift+K', feat: 'snippets', run: () => openSnippetModal() },
+              { title: '打开 Prompt 片段库', hint: 'Ctrl+Shift+K', feat: 'snippets', run: () => snippets.openModal() },
               { title: '切换浅色 / 深色主题', hint: '主题', run: () => {
                 const s = ctx.theme.getTheme().active.colorScheme
                 ctx.theme.setTheme(s === 'dark' ? 'light' : 'dark')
@@ -2098,109 +2108,6 @@
             })
             backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) closeModal() })
             box.append(input, listEl)
-            backdrop.appendChild(box)
-            document.body.appendChild(backdrop)
-            modalBackdrop = backdrop
-            renderList()
-            input.focus()
-          }
-
-          const DEFAULT_SNIPPETS = [
-            { title: '代码审查', text: '请帮我审查上述改动，重点关注边界条件、潜在 Bug 和性能问题。' },
-            { title: '总结变更', text: '请用简洁的要点总结本次改动的核心内容和影响范围。' },
-            { title: '解释报错', text: '请分析这个报错的根本原因，并给出最小化修复方案。' },
-            { title: '精简回复', text: '请直接给结论和关键代码，不要展开背景铺垫。' },
-          ]
-          const loadSnippets = () => {
-            try {
-              const raw = JSON.parse(localStorage.getItem('dsh-ctb-snippets') || 'null')
-              if (Array.isArray(raw) && raw.length > 0) return raw.filter(s => typeof s?.title === 'string' && typeof s?.text === 'string')
-            } catch { /* 忽略 */ }
-            return DEFAULT_SNIPPETS.slice()
-          }
-          const saveSnippets = (list) => {
-            try { localStorage.setItem('dsh-ctb-snippets', JSON.stringify(list)) } catch { /* 忽略 */ }
-          }
-          const openSnippetModal = () => {
-            closeModal()
-            closeMenu(); closeMonitor(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
-            let snippets = loadSnippets()
-            const backdrop = document.createElement('div')
-            backdrop.className = 'dsh-ctb-qs-backdrop'
-            const box = document.createElement('div')
-            box.className = 'dsh-ctb-qs'
-            const input = document.createElement('input')
-            input.type = 'text'
-            input.className = 'dsh-ctb-qs-input'
-            input.placeholder = '搜索 Prompt 片段（Enter 插入到输入框）…'
-            const listEl = document.createElement('div')
-            listEl.className = 'dsh-ctb-qs-list'
-            let hi = 0
-            let filtered = snippets
-            const insertSnippet = (text) => {
-              closeModal()
-              if (typeof window.__dshCtbInsertText === 'function') window.__dshCtbInsertText(text)
-            }
-            const renderList = () => {
-              filtered = snippets.filter(s => matchQuery(s.title + ' ' + s.text, input.value))
-              if (hi >= filtered.length) hi = Math.max(0, filtered.length - 1)
-              listEl.replaceChildren()
-              filtered.forEach((s, idx) => {
-                const row = document.createElement('div')
-                row.className = 'dsh-ctb-qs-item' + (idx === hi ? ' hi' : '')
-                const name = document.createElement('span')
-                name.className = 'dsh-ctb-qs-name'
-                name.textContent = s.title + ' — ' + s.text
-                name.title = s.text
-                const del = document.createElement('button')
-                del.type = 'button'
-                del.className = 'dsh-ctb-qs-btn'
-                del.textContent = '×'
-                del.title = '删除片段'
-                del.addEventListener('click', (e) => {
-                  e.stopPropagation()
-                  snippets = snippets.filter(x => x !== s)
-                  saveSnippets(snippets)
-                  renderList()
-                })
-                row.append(name, del)
-                row.addEventListener('mouseenter', () => { hi = idx; renderList() })
-                row.addEventListener('click', () => insertSnippet(s.text))
-                listEl.appendChild(row)
-              })
-            }
-            const addBar = document.createElement('div')
-            addBar.className = 'dsh-ctb-snip-bar'
-            const titleIn = document.createElement('input')
-            titleIn.type = 'text'
-            titleIn.placeholder = '新片段标题'
-            titleIn.style.maxWidth = '110px'
-            const textIn = document.createElement('input')
-            textIn.type = 'text'
-            textIn.placeholder = '片段内容…'
-            const addBtn = document.createElement('button')
-            addBtn.type = 'button'
-            addBtn.textContent = '添加'
-            addBtn.addEventListener('click', () => {
-              const t = titleIn.value.trim()
-              const c = textIn.value.trim()
-              if (t === '' || c === '') return
-              snippets.unshift({ title: t, text: c })
-              saveSnippets(snippets)
-              titleIn.value = ''
-              textIn.value = ''
-              renderList()
-            })
-            addBar.append(titleIn, textIn, addBtn)
-            input.addEventListener('input', () => { hi = 0; renderList() })
-            input.addEventListener('keydown', (e) => {
-              if (e.key === 'Escape') { e.preventDefault(); closeModal() }
-              else if (e.key === 'ArrowDown') { e.preventDefault(); if (filtered.length > 0) { hi = (hi + 1) % filtered.length; renderList() } }
-              else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length > 0) { hi = (hi - 1 + filtered.length) % filtered.length; renderList() } }
-              else if (e.key === 'Enter') { e.preventDefault(); const pick = filtered[hi]; if (pick !== undefined) insertSnippet(pick.text) }
-            })
-            backdrop.addEventListener('pointerdown', (e) => { if (e.target === backdrop) closeModal() })
-            box.append(input, listEl, addBar)
             backdrop.appendChild(box)
             document.body.appendChild(backdrop)
             modalBackdrop = backdrop
@@ -2908,7 +2815,7 @@
               event.preventDefault()
               openCommandPalette()
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
-              if (settings.isEnabled('snippets')) { event.preventDefault(); openSnippetModal() }
+              if (settings.isEnabled('snippets')) { event.preventDefault(); snippets.openModal() }
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
               if (settings.isEnabled('outline')) { event.preventDefault(); toggleOutline() }
             }
