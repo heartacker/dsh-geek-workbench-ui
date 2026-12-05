@@ -35,6 +35,9 @@
     let cachedReturn = undefined
     let pillEl = null
     let panelOpen = false
+    let embedded = false /* 嵌入连接中心：面板挂进宿主容器，开合交给宿主管 */
+    let mountEl = null
+    let onShow = null
     let onDocPointerDown = null
     let onDocKeyDown = null
     let editingId = null
@@ -1023,26 +1026,46 @@
           toast(L('导入失败：', 'Import failed: ') + String(error?.message ?? error))
         }
       })
-      document.body.appendChild(panel)
+      if (mountEl !== null) {
+        /* 嵌入连接中心：静态化挂在宿主分区里，定位 / 关闭都归宿主壳层。 */
+        panel.classList.add('dsh-ss-embed')
+        mountEl.appendChild(panel)
+      } else {
+        document.body.appendChild(panel)
+      }
     }
 
     const open = async () => {
       if (desktopBridge() === null) return
       if (Settings !== null && !Settings.isEnabled('switch')) return
+      /* 嵌入模式：外部入口（远程胶囊 / 命令面板 / 菜单）只请求宿主打开
+         整个连接中心，模块自身不再独立开面板。 */
+      if (embedded) { if (onShow !== null) onShow(); return }
       buildPanel()
       if (panelOpen) { close(); return }
+      await activate()
+    }
+
+    /** 激活：刷新清单 + 并行预检 + 回程 URL。嵌入模式下由宿主（连接
+        中心）在分区可见时调用；独立模式下由 open() 内部调用。 */
+    const activate = async () => {
+      if (desktopBridge() === null) return
+      if (Settings !== null && !Settings.isEnabled('switch')) return
+      buildPanel()
       panelOpen = true
       cachedReturn = undefined
       panel.hidden = false
       syncPanelBackdrop()
-      onDocPointerDown = (event) => {
-        if (panelOpen && !panel.contains(event.target) && !(buttonEl !== null && buttonEl.contains(event.target))) close()
+      if (!embedded) {
+        onDocPointerDown = (event) => {
+          if (panelOpen && !panel.contains(event.target) && !(buttonEl !== null && buttonEl.contains(event.target))) close()
+        }
+        onDocKeyDown = (event) => {
+          if (event.key === 'Escape' && panelOpen) { event.stopPropagation(); close() }
+        }
+        document.addEventListener('pointerdown', onDocPointerDown, true)
+        document.addEventListener('keydown', onDocKeyDown, true)
       }
-      onDocKeyDown = (event) => {
-        if (event.key === 'Escape' && panelOpen) { event.stopPropagation(); close() }
-      }
-      document.addEventListener('pointerdown', onDocPointerDown, true)
-      document.addEventListener('keydown', onDocKeyDown, true)
       await reloadList()
       void currentReturnUrl()
     }
@@ -1063,7 +1086,9 @@
 
     const syncEnabled = () => {
       const enabled = Settings?.isEnabled('switch') ?? true
-      if (buttonEl !== null) buttonEl.toggleAttribute('data-ctb-feat-off', !enabled)
+      /* 嵌入模式：连接按钮还承载手机访问，功能关闭只藏宿主的服务器分区，
+         不藏按钮本身。 */
+      if (!embedded && buttonEl !== null) buttonEl.toggleAttribute('data-ctb-feat-off', !enabled)
       if (enabled) mountPill()
       else { unmountPill(); closeRemote() }
     }
@@ -1102,6 +1127,21 @@
       }, 'server-switcher: pill + panel + titlebar button')
     }
 
-    return { init, button: () => buttonEl, supported: () => desktopBridge() !== null }
+    /** 嵌入连接中心：宿主提供按钮（远程态 ↩ 角标挂它身上）与分区容器，
+        并约定 onShow——此后外部 open()（菜单 / 命令面板 / 远程胶囊）
+        一律经 onShow 请求宿主打开整个连接中心。 */
+    const embed = (opts) => {
+      try { buttonEl?.remove() } catch { /* 忽略 */ }
+      buttonEl = opts?.button ?? null
+      mountEl = opts?.mount ?? null
+      onShow = typeof opts?.onShow === 'function' ? opts.onShow : null
+      embedded = true
+      if (panel !== null && mountEl !== null) {
+        panel.classList.add('dsh-ss-embed')
+        mountEl.appendChild(panel)
+      }
+    }
+
+    return { init, embed, activate, close, supported: () => desktopBridge() !== null }
   },
 })

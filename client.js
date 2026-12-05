@@ -55,7 +55,7 @@
         /* 移动端沉浸只在启动期判定（instant: false）：关 = 完全不挂载。 */
         if (settings.isEnabled('mobile')) mobileShell.init(ctx)
         chatFold.init(ctx, settings, transcript)
-        /* 服务器切换（换心不换皮）：标题栏 ❤️ 按钮 + 面板 + 远程侧「返回」胶囊。
+        /* 服务器切换（换心不换皮）：入驻连接中心下半分区（面板 + 远程侧「返回」胶囊）。
            按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内；
            桌面壳（dshDesktop 桥可用）经官方 webview 租约同窗内嵌目标实例
            （dom-ready 仅在租约引导页装载一次，防无限重载），
@@ -105,8 +105,8 @@
              不到任何东西），只有残根会被清掉，坏重载不再叠加。 */
           for (const ghost of document.querySelectorAll(
             '.dsh-ctb-bar, .dsh-ctb-tabs, .dsh-ctb-menu, .dsh-ctb-wsmenu, .dsh-ctb-share, '
-            + '.dsh-ctb-settings, .dsh-ctb-tabmenu, .dsh-ctb-monitor, .dsh-ctb-outline-rail, '
-            + '.dsh-ctb-outline-panel, style[data-plugin="dsh-geek-workbench-ui"]',
+            + '.dsh-ctb-connect, .dsh-ctb-settings, .dsh-ctb-tabmenu, .dsh-ctb-monitor, .dsh-ctb-outline-rail, '
+            + '.dsh-ctb-outline-panel, .dsh-ss-panel, style[data-plugin="dsh-geek-workbench-ui"]',
           )) ghost.remove()
           const element = document.createElement('style')
           element.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
@@ -135,7 +135,6 @@
           const THEME_SUN_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
           const THEME_MOON_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.5 5.5 0 1 0 7.1 7.1Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
           const MENU_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
-          const HEART_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 13.7C8 13.7 2.3 10.3 2.3 6.5C2.3 4.5 3.8 3.1 5.5 3.1C6.5 3.1 7.5 3.7 8 4.6C8.5 3.7 9.5 3.1 10.5 3.1C12.2 3.1 13.7 4.5 13.7 6.5C13.7 10.3 8 13.7 8 13.7Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
           const BELL_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2a3.8 3.8 0 0 0-3.8 3.8v2.2c0 .9-.4 1.7-1.1 2.2l-.3.3h10.4l-.3-.3c-.7-.5-1.1-1.3-1.1-2.2V6A3.8 3.8 0 0 0 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 12.2a1.7 1.7 0 0 0 3.2 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
           const themeButton = document.createElement('button')
           themeButton.type = 'button'
@@ -157,7 +156,6 @@
              左栏走 ctx.layout.toggleSidebar；右栏走 ctx.sidebarRight.
              toggleExpanded()——与 Ctrl+Alt+B（sidebar.right.toggle）同一路径。
              图标内填充条亮度=栏可见性（暗=收起）。 */
-          const SHARE_WIFI_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.2 6.2a8.2 8.2 0 0 1 11.6 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M4.6 8.8a4.8 4.8 0 0 1 6.8 0" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1.1" fill="currentColor"/></svg>'
           const PANEL_LEFT_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.2"/><rect class="pfill" x="2.4" y="3.4" width="2.6" height="9.2" rx="0.8" fill="currentColor"/><line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.2"/></svg>'
           const PANEL_RIGHT_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.2"/><rect class="pfill" x="11" y="3.4" width="2.6" height="9.2" rx="0.8" fill="currentColor"/><line x1="10.5" y1="2.5" x2="10.5" y2="13.5" stroke="currentColor" stroke-width="1.2"/></svg>'
           const CHEVRON_SVG = '<svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M3.2 1.6 L6.8 5 L3.2 8.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -487,15 +485,15 @@
               菜单只放导航与一次性动作——设置类偏好（主题 / 宽度 / 提示音）
               统一收进 ⚙ 设置中心「偏好」分区，就地快捷按钮照旧。 */
           const sections = [
-            { label: '导航', items: [
+            { label: '导航', col: 'l', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
-              { text: '快速切换器（Ctrl+Tab · 浏览器 Ctrl+`）', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
-              { text: '设置中心（偏好 / 功能开关 / 标题栏显隐）', run: () => { toggleSettings() } },
+              { text: '快速切换器（Ctrl+Tab）', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
               { text: '对话大纲（Ctrl+Shift+O）', feat: 'outline', run: () => { toggleOutline() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', feat: 'snippets', run: () => { openSnippetModal() } },
-              { text: '跳到下一个待交互 / 未读（Alt+N）', feat: 'notify', run: () => { jumpNextAttention() } },
-              { text: '导出当前对话为 Markdown', feat: 'export', run: () => { exportConversationMarkdown() } },
-              { text: '复制最后一条完整回答', feat: 'export', run: () => { copyLastReply() } },
+              { text: '下一待交互 / 未读（Alt+N）', feat: 'notify', run: () => { jumpNextAttention() } },
+            ] },
+            { label: '页面 · 面板', col: 'r', items: [
+              { text: '设置中心', run: () => { toggleSettings() } },
               { text: '回到对话', run: () => ctx.layout.selectPanel(null) },
               { text: '插件页', run: () => ctx.layout.selectPanel('plugins') },
               { text: '切换左侧栏', run: () => ctx.layout.toggleSidebar() },
@@ -503,8 +501,7 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
                 ctx.sidebarRight.toggleExpanded()
               } },
-              /* 换心不换皮 = 桌面壳专属：web / PWA 不挂入口。 */
-              ...(serverSwitch.supported() ? [{ text: '切换服务器（换心不换皮）', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } }] : []),
+              { text: '连接中心（手机访问 / 换心不换皮）', run: () => { openConnect() } },
               { text: '浏览器打开 Web 版', run: async () => {
                 /* host 半路由：经 dsh-app 代理转发（自动带会话 cookie）取回
                  * 带进程 token 的登录 URL，交给系统默认浏览器。 */
@@ -518,9 +515,12 @@
                   console.error('titlebar-tools: 打开 Web 版失败', error)
                 }
               } },
-              { text: '通知中心（监控 / 问答）', feat: 'notify', run: () => { toggleMonitor() } },
             ] },
-            { label: '问答折叠', feat: 'chat-fold', items: [
+            { label: '会话', col: 'r', items: [
+              { text: '导出当前对话为 Markdown', feat: 'export', run: () => { exportConversationMarkdown() } },
+              { text: '复制最后一条完整回答', feat: 'export', run: () => { copyLastReply() } },
+            ] },
+            { label: '问答折叠', col: 'l', feat: 'chat-fold', items: [
               { text: '全部折叠（轮次概览）', run: () => {
                 const api = window.__dshChatFold
                 if (api === undefined) { showToast('问答折叠模块未就绪'); return }
@@ -537,16 +537,21 @@
             ] },
           ]
 
-          /* 菜单内容可重建：功能开关变化时关闭的功能连入口一起消失。
-             菜单项全是纯动作（无勾选态），点击即执行并关闭。 */
+          /* 双列分区：与工作区切换下拉（wsMenu）同款布局——左列 = 导航 +
+             问答折叠，右列 = 页面·面板 + 会话，中间竖分隔线、各自滚动；
+             通知中心固定跳到最后，整行跨双列。 */
           const renderMenu = () => {
             menu.replaceChildren()
+            const cols = { l: document.createElement('div'), r: document.createElement('div') }
+            cols.l.className = 'mcol mcol-l'
+            cols.r.className = 'mcol mcol-r'
             for (const section of sections) {
               if (section.feat !== undefined && !settings.isEnabled(section.feat)) continue
+              const host = cols[section.col ?? 'r']
               const label = document.createElement('div')
               label.className = 'label'
               label.textContent = section.label
-              menu.appendChild(label)
+              host.appendChild(label)
               for (const item of section.items) {
                 if (item.feat !== undefined && !settings.isEnabled(item.feat)) continue
                 const row = document.createElement('button')
@@ -558,24 +563,60 @@
                   try { item.run() } catch (error) { console.warn('titlebar-tools:', error) }
                   closeMenu()
                 })
-                menu.appendChild(row)
+                host.appendChild(row)
               }
+            }
+            if (cols.l.childElementCount > 0) menu.appendChild(cols.l)
+            if (cols.r.childElementCount > 0) menu.appendChild(cols.r)
+            /* 通知中心：固定最后一行，跨双列整行。 */
+            if (settings.isEnabled('notify')) {
+              const row = document.createElement('button')
+              row.type = 'button'
+              row.className = 'item wide'
+              row.setAttribute('role', 'menuitem')
+              row.textContent = '通知中心（监控 / 问答）'
+              row.addEventListener('click', () => {
+                try { toggleMonitor() } catch (error) { console.warn('titlebar-tools:', error) }
+                closeMenu()
+              })
+              menu.appendChild(row)
             }
           }
           renderMenu()
-          /* ---- 顶层按钮：手机访问 ----
-             一个按钮：面板顶部按配置列网络页签（WiFi / 蒲公英 / …），
-             点击切换对应二维码；host 半对本宿主自身签发带 token 的 URL
-             （手机直连同一宿主，无独立 web 子进程）。 */
-          const shareButton = document.createElement('button')
-          shareButton.type = 'button'
-          shareButton.innerHTML = SHARE_WIFI_SVG
-          shareButton.title = '手机访问'
+          /* ---- 顶层按钮：连接中心（手机访问 + 服务器切换合一）----
+             一个 🌐 按钮、一个堆叠面板：上半「手机访问」（网络页签 +
+             二维码 + URL），下半「服务器 · 换心不换皮」（清单 + 预检 +
+             智能识别表单，仅桌面壳且功能开启时出现）——两者同为「连接」
+             语义：把本实例分享给手机 / 把本窗口连到其他实例。host 半对
+             本宿主自身签发带 token 的 URL（手机直连同一宿主，无独立
+             web 子进程）。 */
+          const GLOBE_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/><ellipse cx="8" cy="8" rx="2.8" ry="6" stroke="currentColor" stroke-width="1.3"/><path d="M2 8h12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>'
+          const connectButton = document.createElement('button')
+          connectButton.type = 'button'
+          /* 注意：按钮类名 dsh-ctb-connectbtn ≠ 面板类名 dsh-ctb-connect
+             （面板样式 460px 定宽 / fixed 定位，绝不能落到按钮上）。 */
+          connectButton.className = 'dsh-ctb-connectbtn'
+          connectButton.innerHTML = GLOBE_SVG
+          connectButton.title = '连接中心（手机访问 / 切换服务器）'
 
+          const connectPanel = document.createElement('div')
+          connectPanel.className = 'dsh-ctb-connect'
+          connectPanel.setAttribute('role', 'dialog')
+          connectPanel.setAttribute('aria-label', '连接中心')
+          connectPanel.hidden = true
+          connectPanel.innerHTML = [
+            '<div class="chead">',
+            '  <div class="t">连接中心</div>',
+            '  <button type="button" class="x">✕</button>',
+            '</div>',
+            '<div class="cpane cshare"></div>',
+            '<div class="cpane cserver"></div>',
+          ].join('')
+          connectPanel.querySelector('.x').title = '关闭'
+
+          /* 手机访问分区：内容沿用原面板结构，挂进连接中心上半区。 */
           const sharePanel = document.createElement('div')
           sharePanel.className = 'dsh-ctb-share'
-          sharePanel.setAttribute('role', 'dialog')
-          sharePanel.hidden = true
           sharePanel.innerHTML = [
             '<div class="nets"></div>',
             '<div class="title"></div>',
@@ -594,8 +635,8 @@
           const shareUrl = sharePanel.querySelector('.url')
           const shareOpen = sharePanel.querySelector('.open')
           const shareStop = sharePanel.querySelector('.stop')
+          connectPanel.querySelector('.cshare').appendChild(sharePanel)
           let shareReqSeq = 0
-          const closeShare = () => { shareReqSeq++; sharePanel.hidden = true }
           const loadShare = async (network) => {
             const seq = ++shareReqSeq
             for (const tab of shareNets.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.network === network)
@@ -624,17 +665,16 @@
               shareOpen.disabled = false
               shareStop.disabled = false
               shareOpen.onclick = () => window.open(data.url, '_blank', 'noopener')
-              shareStop.onclick = () => { closeShare() }
+              shareStop.onclick = () => { closeConnect() }
             } catch (error) {
               if (seq !== shareReqSeq) return
               shareStatus.textContent = '生成失败：' + String(error?.message ?? error)
               shareStop.disabled = false
-              shareStop.onclick = () => { closeShare() }
+              shareStop.onclick = () => { closeConnect() }
             }
           }
           const showShare = async () => {
             const seq = ++shareReqSeq
-            sharePanel.hidden = false
             shareTitle.textContent = '手机访问'
             shareStatus.textContent = '正在获取网络清单…'
             shareQr.removeAttribute('src')
@@ -669,10 +709,35 @@
               if (seq !== shareReqSeq) return
               shareStatus.textContent = '获取网络清单失败：' + String(error?.message ?? error)
               shareStop.disabled = false
-              shareStop.onclick = () => { closeShare() }
+              shareStop.onclick = () => { closeConnect() }
             }
           }
-          shareButton.addEventListener('click', () => { closeMenu(); void showShare() })
+          /* 开合：连接中心一开两个分区各自就绪——手机访问拉网络清单，
+             服务器分区（桌面壳且功能开）由模块 activate 刷新清单与预检；
+             再点按钮或点壳层 ✕ / Esc / 点外部即整体关闭。 */
+          const connectServerReady = () => serverSwitch.supported() && settings.isEnabled('switch')
+          const openConnect = () => {
+            closeMenu(); closeMonitor(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            connectPanel.querySelector('.cserver').hidden = !connectServerReady()
+            connectPanel.hidden = false
+            void showShare()
+            if (connectServerReady()) void serverSwitch.activate()
+          }
+          const closeConnect = () => {
+            shareReqSeq++
+            connectPanel.hidden = true
+            serverSwitch.close()
+          }
+          connectButton.addEventListener('click', () => { closeMenu(); if (connectPanel.hidden) openConnect(); else closeConnect() })
+          connectPanel.querySelector('.x').addEventListener('click', closeConnect)
+          /* 服务器切换模块入驻下半分区：面板改嵌入式，远程态 ↩ 角标挂
+             到连接按钮；外部 open()（远程胶囊 / 命令面板）经 onShow 打开
+             整个连接中心。 */
+          serverSwitch.embed({
+            button: connectButton,
+            mount: connectPanel.querySelector('.cserver'),
+            onShow: () => { openConnect() },
+          })
 
           /* ---- 会话 Tab 条：官方菜单右侧，切换运行中/跑完未看的会话 ----
              数据面：ctx.sessions.list（目录+标题+mainView 保留计数）、
@@ -1957,8 +2022,8 @@
               { title: '切换右侧栏', hint: 'Ctrl+Alt+B', run: () => {
                 if (ctx.sidebarRight.mounted.getSnapshot() !== undefined) ctx.sidebarRight.toggleExpanded()
               } },
-              { title: '手机访问二维码', hint: '网络', run: () => { void showShare() } },
-              ...(serverSwitch.supported() ? [{ title: '切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { window.__dshServerSwitch?.open() } }] : []),
+              { title: '连接中心：手机访问二维码', hint: '网络', run: () => { openConnect() } },
+              ...(serverSwitch.supported() ? [{ title: '连接中心：切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { openConnect() } }] : []),
               { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', feat: 'notify', run: () => cycleSoundMode() },
               { title: '标签工作区色标（当前：' + (wsColorOn() ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
               { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncPrefChecks() } },
@@ -2162,9 +2227,10 @@
           /* ---- 对话大纲（左缘「大纲」栏：悬停速览 / 点击常驻 + Ctrl+Shift+O）----
              把手贴聊天列左缘：折叠态悬停即浮出速览（移开自动收回），点击把手 /
              Ctrl+Shift+O 常驻展开。展开的面板全高、贴聊天列左缘（盖住把手位置），
-             头部按钮语境化——速览态「常驻」固定、常驻态 « 收起。两级树：用户消息
-             为父节点（可折叠），其后回答/工具轮挂为子节点；首条用户消息之前的
-             轮次作顶层条目。 */
+             头部按钮语境化——速览态「常驻」固定、常驻态 « 收起。一问一答：
+             每组默认只显示「用户提问 + 最后一条 AI 回答」两条，中间的过程
+             步骤折叠为「N 个过程」行（点击展开全部）；首条用户消息之前
+             的轮次作顶层条目；过滤时自动展开只显示命中。 */
           const outlineRail = document.createElement('button')
           outlineRail.type = 'button'
           outlineRail.className = 'dsh-ctb-outline-rail'
@@ -2177,8 +2243,9 @@
           let outlinePeek = false
           let outlineCodeOnly = false
           let outlineQuery = ''
-          /* 折叠状态只记内存（WeakSet 挂在轮次元素上）：换会话 / 重载即恢复全展开。 */
-          const outlineCollapsed = new WeakSet()
+          /* 展开状态只记内存（WeakSet 挂在轮次元素上）：默认一问一答（过程
+              折叠），点开过的轮次展开全部步骤；换会话 / 重载恢复默认。 */
+          const outlineExpanded = new WeakSet()
           const outlinePreview = (text, n) => text.replace(/\s+/g, ' ').slice(0, n)
           const renderOutlinePanel = () => {
             if (outlinePanel.hidden) return
@@ -2212,7 +2279,13 @@
               const kidHits = g.children.filter(match)
               if (filtering && !headHit && kidHits.length === 0) continue
               shown += 1
-              const expanded = filtering ? true : (g.head === null || !outlineCollapsed.has(g.head.el))
+              const expanded = filtering ? true : (g.head === null || outlineExpanded.has(g.head.el))
+              /* 一问一答：默认只显示「最后一条 AI 回答」，其余为过程步骤。 */
+              let lastAnswer = -1
+              for (let i = g.children.length - 1; i >= 0; i -= 1) {
+                if (g.children[i].role === 'assistant') { lastAnswer = i; break }
+              }
+              const stepsCount = g.children.length - (lastAnswer >= 0 ? 1 : 0)
               if (g.head !== null) {
                 const head = document.createElement('div')
                 head.className = 'dsh-ctb-outline-ghead'
@@ -2221,11 +2294,11 @@
                 caret.type = 'button'
                 caret.className = 'dsh-ctb-outline-caret'
                 caret.textContent = expanded ? '▾' : '▸'
-                caret.title = expanded ? '折叠该轮' : '展开该轮'
+                caret.title = expanded ? '收起过程步骤（只看问答）' : '展开全部过程步骤'
                 caret.addEventListener('click', (e) => {
                   e.stopPropagation()
-                  if (outlineCollapsed.has(g.head.el)) outlineCollapsed.delete(g.head.el)
-                  else outlineCollapsed.add(g.head.el)
+                  if (outlineExpanded.has(g.head.el)) outlineExpanded.delete(g.head.el)
+                  else outlineExpanded.add(g.head.el)
                   renderOutlinePanel()
                 })
                 const num = document.createElement('span')
@@ -2238,12 +2311,7 @@
                 head.addEventListener('click', () => gotoTurn(g.head))
                 listEl.appendChild(head)
               }
-              if (!expanded) continue
-              const kids = filtering ? kidHits : g.children
-              if (kids.length === 0) continue
-              const kidsWrap = document.createElement('div')
-              kidsWrap.className = 'dsh-ctb-outline-kids'
-              for (const t of kids) {
+              const renderKid = (t, wrap) => {
                 const btn = document.createElement('button')
                 btn.type = 'button'
                 btn.className = 'dsh-ctb-outline-item'
@@ -2261,9 +2329,31 @@
                   btn.appendChild(badge)
                 }
                 btn.addEventListener('click', () => gotoTurn(t))
-                kidsWrap.appendChild(btn)
+                wrap.appendChild(btn)
               }
-              listEl.appendChild(kidsWrap)
+              const kidsWrap = document.createElement('div')
+              kidsWrap.className = 'dsh-ctb-outline-kids'
+              if (filtering) {
+                for (const t of kidHits) renderKid(t, kidsWrap)
+              } else if (expanded || g.head === null) {
+                for (const t of g.children) renderKid(t, kidsWrap)
+              } else {
+                /* 一问一答默认态：「N 个过程」折叠行 + 最后一条回答。 */
+                if (stepsCount > 0) {
+                  const steps = document.createElement('button')
+                  steps.type = 'button'
+                  steps.className = 'dsh-ctb-outline-steps'
+                  steps.textContent = '▸ ' + String(stepsCount) + ' 个过程'
+                  steps.title = '展开全部过程步骤'
+                  steps.addEventListener('click', () => {
+                    if (g.head !== null) outlineExpanded.add(g.head.el)
+                    renderOutlinePanel()
+                  })
+                  kidsWrap.appendChild(steps)
+                }
+                if (lastAnswer >= 0) renderKid(g.children[lastAnswer], kidsWrap)
+              }
+              if (kidsWrap.childElementCount > 0) listEl.appendChild(kidsWrap)
             }
             if (shown === 0) {
               const empty = document.createElement('div')
@@ -2286,8 +2376,23 @@
           const outlineToggleBtn = outlinePanel.querySelector('.mclear')
           /* 惰性闭包：toggleOutline 在下方才定义（TDZ），点击时才求值。 */
           outlineToggleBtn.addEventListener('click', () => toggleOutline())
-          /* 面板全高贴聊天列左缘（顶到滚动区顶、底到窗口底），把手只在收起态露出：
-             左栏开合 / 窗口缩放 / 聊天宽度切换时跟随。 */
+          /* 面板全高贴聊天列左缘（顶到滚动区顶、底到窗口底），把手只在收起态露出。
+             位置跟随侧边栏（同工作区按钮 wsButton 的定位策略，三件套）：
+             ① ResizeObserver 观察官方侧栏元素本体（拖宽逐帧触发）；
+             ② MutationObserver 观察 html 内联变量——侧栏开合时「位置变、
+                尺寸不变」，ResizeObserver 捕捉不到，变量先变；
+             ③ 0/150/350ms 短促多次重定位，兜住开合动画的中间帧。
+             findSidebarEl 复用标签条定位的同一发现器（sidebarCol → aside
+             → logoRow 父级），侧栏 DOM 重建时自动换绑。 */
+          let observedOutlineSidebar = null
+          const outlineSidebarObserver = new ResizeObserver(() => { syncOutlinePlace() })
+          const outlineBurst = () => {
+            for (const delay of [0, 150, 350]) {
+              window.setTimeout(() => { syncOutlinePlace() }, delay)
+            }
+          }
+          const outlineVarObserver = new MutationObserver(outlineBurst)
+          outlineVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
           const syncOutlinePlace = () => {
             let railLeft = 10
             let panelLeft = 8
@@ -2313,6 +2418,12 @@
             if (scrollEl !== null && typeof ResizeObserver === 'function') {
               outlineResizeObserver = new ResizeObserver(syncOutlinePlace)
               outlineResizeObserver.observe(scrollEl)
+            }
+            const sidebarEl = findSidebarEl()
+            if (sidebarEl !== null && observedOutlineSidebar !== sidebarEl) {
+              if (observedOutlineSidebar !== null) outlineSidebarObserver.unobserve(observedOutlineSidebar)
+              outlineSidebarObserver.observe(sidebarEl)
+              observedOutlineSidebar = sidebarEl
             }
           }
           const applyOutlineOpen = () => {
@@ -2386,13 +2497,14 @@
           const stripControls = [
             { id: 'sidebar-left', label: '左侧栏开关', icon: PANEL_LEFT_SVG, el: sidebarLeftButton },
             { id: 'sidebar-right', label: '右侧栏开关', icon: PANEL_RIGHT_SVG, el: sidebarRightButton },
-            { id: 'mobile', label: '手机访问', icon: SHARE_WIFI_SVG, el: shareButton },
-            /* ❤ 换心不换皮：仅桌面壳挂进控件条（web / PWA 无此按钮）。 */
-            ...(serverSwitch.supported() ? [{ id: 'switch', label: '切换服务器', icon: HEART_SVG, el: serverSwitch.button() }] : []),
+            /* 🌐 连接中心：手机访问 + 服务器切换（换心）合一入口；
+               服务器分区仅桌面壳出现，按钮本身全端常驻。 */
+            { id: 'connect', label: '连接中心', icon: GLOBE_SVG, el: connectButton },
             { id: 'theme', label: '主题切换', icon: THEME_SUN_SVG, el: themeButton },
             { id: 'menu', label: '菜单', icon: MENU_SVG, el: menuButton },
-            { id: 'bell', label: '通知中心', icon: BELL_SVG, el: bellButton },
             { id: 'settings', label: '设置中心', icon: SLIDERS_SVG, el: settingsButton },
+            /* 🔔 通知中心殿后：紧邻窗口控制区，新消息一眼可辨。 */
+            { id: 'bell', label: '通知中心', icon: BELL_SVG, el: bellButton },
           ]
           const STRIP_KEY = 'dsh-ctb-strip'
           const loadStripConfig = () => {
@@ -2402,10 +2514,39 @@
               const hidden = Array.isArray(raw.hidden) ? raw.hidden.filter(x => typeof x === 'string') : []
               const order = Array.isArray(raw.order) ? raw.order.filter(x => typeof x === 'string') : []
               if (hidden.length === 0 && order.length === 0) return null
-              return { hidden, order }
+              return { hidden, order, v: typeof raw.v === 'number' ? raw.v : 1 }
             } catch { return null }
           }
           const savedStrip = loadStripConfig()
+          /* 旧控件 id 迁移：v1.9 起 📶 手机访问 + ❤️ 切换服务器 合并为
+             🌐 连接中心——order 里两者的位置由 connect 顶替（首个出现
+             处），hidden 仅在两者都被藏过时才藏 connect。 */
+          if (savedStrip !== null && !savedStrip.order.includes('connect')
+            && (savedStrip.order.includes('mobile') || savedStrip.order.includes('switch'))) {
+            const order = []
+            let mapped = false
+            for (const id of savedStrip.order) {
+              if (id === 'mobile' || id === 'switch') {
+                if (!mapped) { order.push('connect'); mapped = true }
+              } else order.push(id)
+            }
+            const hideBoth = savedStrip.hidden.includes('mobile') && savedStrip.hidden.includes('switch')
+            savedStrip.order = order
+            savedStrip.hidden = hideBoth
+              ? [...savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch'), 'connect']
+              : savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch')
+          }
+          /* v1.9 起通知中心默认殿后：老存量 order（多为旧默认的快照）一次
+             性把 bell 挪到末位并落 v=2 标记——之后的手动排序不再被覆盖。 */
+          if (savedStrip !== null && savedStrip.v !== 2) {
+            if (savedStrip.order.includes('bell')) {
+              savedStrip.order = [...savedStrip.order.filter(x => x !== 'bell'), 'bell']
+            }
+            savedStrip.v = 2
+            try {
+              localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: savedStrip.hidden, order: savedStrip.order, v: 2 }))
+            } catch { /* 忽略 */ }
+          }
           const stripIds = stripControls.map(c => c.id)
           let stripHidden = new Set(savedStrip !== null ? savedStrip.hidden.filter(id => stripIds.includes(id)) : [])
           let stripOrder = []
@@ -2413,7 +2554,7 @@
           for (const id of stripIds) if (!stripOrder.includes(id)) stripOrder.push(id)
           const stripControlOf = (id) => stripControls.find(c => c.id === id)
           const saveStripConfig = () => {
-            try { localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: [...stripHidden], order: stripOrder })) } catch { /* 忽略 */ }
+            try { localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: [...stripHidden], order: stripOrder, v: 2 })) } catch { /* 忽略 */ }
           }
           /* 按清单渲染控件条：data-ctb-hidden 控制显隐，appendChild 顺序即条内顺序。 */
           const applyStripLayout = () => {
@@ -2433,13 +2574,16 @@
           settingsPanel.hidden = true
           settingsPanel.innerHTML = [
             '<div class="label">设置中心</div>',
+            /* 页签：偏好 / 功能开关 / 标题栏控件三页各取所需，面板不再一屏到底。 */
+            '<div class="stabs">',
+            '  <button type="button" data-tab="prefs">偏好</button>',
+            '  <button type="button" data-tab="feats">功能开关</button>',
+            '  <button type="button" data-tab="strip">标题栏控件</button>',
+            '</div>',
             '<div class="sbody">',
-            '  <div class="label gl">偏好</div>',
-            '  <div class="slist prefs"></div>',
-            '  <div class="label gl">功能开关</div>',
-            '  <div class="slist feats"></div>',
-            '  <div class="label gl">标题栏控件</div>',
-            '  <div class="slist strip"></div>',
+            '  <div class="slist prefs" data-tab="prefs"></div>',
+            '  <div class="slist feats" data-tab="feats"></div>',
+            '  <div class="slist strip" data-tab="strip"></div>',
             '</div>',
             '<div class="sfoot">',
             '  <span class="hint">开关即时生效 · 命令面板常驻可找回</span>',
@@ -2453,6 +2597,24 @@
              隐藏）；与标题栏主题按钮、会话头宽度按钮、通知中心提示音按钮
              及命令面板双向同步（syncPrefChecks 统一复勾）。 ---- */
           const prefList = settingsPanel.querySelector('.slist.prefs')
+          /* ---- 页签切换：偏好 / 功能开关 / 标题栏控件各一页；
+             记内存（重开保持上次页），默认偏好页。 ---- */
+          let settingsTab = 'prefs'
+          const applySettingsTab = () => {
+            for (const btn of settingsPanel.querySelectorAll('.stabs button')) {
+              btn.toggleAttribute('data-on', btn.dataset.tab === settingsTab)
+            }
+            for (const list of settingsPanel.querySelectorAll('.slist')) {
+              list.hidden = list.dataset.tab !== settingsTab
+            }
+          }
+          for (const btn of settingsPanel.querySelectorAll('.stabs button')) {
+            btn.addEventListener('click', () => {
+              settingsTab = btn.dataset.tab
+              applySettingsTab()
+            })
+          }
+          applySettingsTab()
           const prefThemeItems = []
           const prefWidthItems = []
           const prefSoundItems = []
@@ -2649,7 +2811,7 @@
             settingsButton.setAttribute('aria-expanded', 'false')
           }
           const toggleSettings = () => {
-            closeMenu(); closeMonitor(); closeShare(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            closeMenu(); closeMonitor(); closeConnect(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             settingsPanel.hidden = !settingsPanel.hidden
             settingsButton.setAttribute('aria-expanded', settingsPanel.hidden ? 'false' : 'true')
             if (!settingsPanel.hidden) {
@@ -2688,6 +2850,7 @@
             if (off('notify')) closeMonitor()
             renderMenu()
             renderPrefRows()
+            connectPanel.querySelector('.cserver').hidden = !connectServerReady() /* 服务器分区随开关显隐 */
             lastLayoutKey = ''
             renderTabs()
             syncTabsRight()
@@ -2699,7 +2862,7 @@
             if (!wsMenu.hidden && !wsButton.contains(event.target) && !wsMenu.contains(event.target)) closeWsMenu()
             if (!menu.hidden && !bar.contains(event.target) && !menu.contains(event.target)) closeMenu()
             if (!monitorPanel.hidden && !bar.contains(event.target) && !monitorPanel.contains(event.target)) closeMonitor()
-            if (!sharePanel.hidden && !bar.contains(event.target) && !sharePanel.contains(event.target)) closeShare()
+            if (!connectPanel.hidden && !bar.contains(event.target) && !connectPanel.contains(event.target)) closeConnect()
             if (!settingsPanel.hidden && !bar.contains(event.target) && !settingsPanel.contains(event.target)) closeSettings()
             if (!tabMenu.hidden && !tabsStrip.contains(event.target) && !tabMenu.contains(event.target)) closeTabMenu()
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
@@ -2708,7 +2871,7 @@
             if (outlinePeek && !outlinePinned && !outlinePanel.contains(event.target) && !outlineRail.contains(event.target)) { outlinePeek = false; applyOutlineOpen() }
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeShare(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); setOutlinePinned(false); closeModal(); return }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeConnect(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); setOutlinePinned(false); closeModal(); return }
             if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
               if (settings.isEnabled('notify')) { event.preventDefault(); jumpNextAttention() }
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
@@ -2744,7 +2907,7 @@
           applyFeatureStates() /* 功能开关初始落地：显隐 / 菜单与偏好行 / chatwidth 还原 */
           document.body.appendChild(menu)
           document.body.appendChild(wsMenu)
-          document.body.appendChild(sharePanel)
+          document.body.appendChild(connectPanel)
           document.body.appendChild(settingsPanel)
           document.body.appendChild(monitorPanel)
 
@@ -2796,6 +2959,7 @@
             clearTimeout(outlinePeekTimer)
             clearTimeout(outlineLeaveTimer)
             try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
+            try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect() } catch { /* 忽略 */ }
             window.removeEventListener('resize', trackOutlinePlace)
             outlineRail.remove()
             outlinePanel.remove()
@@ -2809,7 +2973,7 @@
             document.removeEventListener('keydown', onKeyDown, true)
             bar.remove()
             menu.remove()
-            sharePanel.remove()
+            connectPanel.remove()
             settingsPanel.remove()
             monitorPanel.remove()
             element.remove()
