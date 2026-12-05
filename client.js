@@ -614,18 +614,22 @@
           ].join('')
           connectPanel.querySelector('.x').title = '关闭'
 
-          /* 手机访问分区：内容沿用原面板结构，挂进连接中心上半区。 */
+          /* 手机访问分区：左二维码右信息列的紧凑横排，挂进连接中心上半区。 */
           const sharePanel = document.createElement('div')
           sharePanel.className = 'dsh-ctb-share'
           sharePanel.innerHTML = [
             '<div class="nets"></div>',
-            '<div class="title"></div>',
-            '<div class="status"></div>',
-            '<div class="qr"><img alt="访问二维码" /></div>',
-            '<div class="url"></div>',
-            '<div class="row">',
-            '  <button type="button" class="open">在电脑浏览器打开</button>',
-            '  <button type="button" class="stop">关闭</button>',
+            '<div class="body">',
+            '  <div class="qr"><img alt="访问二维码" /></div>',
+            '  <div class="info">',
+            '    <div class="title"></div>',
+            '    <div class="status"></div>',
+            '    <div class="url"></div>',
+            '    <div class="row">',
+            '      <button type="button" class="copy">复制链接</button>',
+            '      <button type="button" class="open">浏览器打开</button>',
+            '    </div>',
+            '  </div>',
             '</div>',
           ].join('')
           const shareNets = sharePanel.querySelector('.nets')
@@ -633,10 +637,29 @@
           const shareStatus = sharePanel.querySelector('.status')
           const shareQr = sharePanel.querySelector('.qr img')
           const shareUrl = sharePanel.querySelector('.url')
+          const shareCopy = sharePanel.querySelector('.copy')
           const shareOpen = sharePanel.querySelector('.open')
-          const shareStop = sharePanel.querySelector('.stop')
           connectPanel.querySelector('.cshare').appendChild(sharePanel)
           let shareReqSeq = 0
+          /* 令牌掩码：完整 URL 只进剪贴板不上屏，防投屏 / 旁窥泄密。 */
+          const maskShareUrl = (url) => url.replace(/([?&]token=)[^&]+/i, '$1••••••')
+          /* 复制含令牌完整链接：clipboard API 优先；非安全上下文（LAN
+             http 打开的 web 版没有 clipboard API）走 execCommand 兜底。 */
+          const copyShareUrl = async (url) => {
+            try { await navigator.clipboard.writeText(url); return true } catch { /* 走兜底 */ }
+            try {
+              const helper = document.createElement('textarea')
+              helper.value = url
+              helper.setAttribute('readonly', '')
+              helper.style.position = 'fixed'
+              helper.style.opacity = '0'
+              document.body.appendChild(helper)
+              helper.select()
+              const ok = document.execCommand('copy')
+              helper.remove()
+              return ok
+            } catch { return false }
+          }
           const loadShare = async (network) => {
             const seq = ++shareReqSeq
             for (const tab of shareNets.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.network === network)
@@ -645,7 +668,7 @@
             shareQr.removeAttribute('src')
             shareUrl.textContent = ''
             shareOpen.disabled = true
-            shareStop.disabled = true
+            shareCopy.disabled = true
             try {
               const encoded = encodeURIComponent(network)
               const response = await fetch('/titlebar-tools/web-server?network=' + encoded, { cache: 'no-store' })
@@ -659,18 +682,21 @@
               if (seq !== shareReqSeq) return
               if (data.error !== undefined) throw new Error(data.error)
               shareTitle.textContent = '手机访问 · ' + data.label + '（' + data.ip + '）'
-              shareStatus.textContent = '手机扫码打开 · 与桌面同一宿主；认证一次后 30 天内可直接访问 http://' + data.ip + ':' + String(data.port)
-              shareUrl.textContent = data.url
+              shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录'
+              shareUrl.textContent = maskShareUrl(data.url)
               shareQr.src = '/titlebar-tools/web-server?network=' + encoded + '&format=qr'
               shareOpen.disabled = false
-              shareStop.disabled = false
+              shareCopy.disabled = false
               shareOpen.onclick = () => window.open(data.url, '_blank', 'noopener')
-              shareStop.onclick = () => { closeConnect() }
+              shareCopy.onclick = async () => {
+                if (await copyShareUrl(data.url)) {
+                  shareCopy.textContent = '已复制 ✓'
+                  window.setTimeout(() => { shareCopy.textContent = '复制链接' }, 1500)
+                } else shareStatus.textContent = '复制失败——请改用手机扫码'
+              }
             } catch (error) {
               if (seq !== shareReqSeq) return
               shareStatus.textContent = '生成失败：' + String(error?.message ?? error)
-              shareStop.disabled = false
-              shareStop.onclick = () => { closeConnect() }
             }
           }
           const showShare = async () => {
@@ -680,7 +706,7 @@
             shareQr.removeAttribute('src')
             shareUrl.textContent = ''
             shareOpen.disabled = true
-            shareStop.disabled = true
+            shareCopy.disabled = true
             shareNets.replaceChildren()
             try {
               const response = await fetch('/titlebar-tools/web-server', { cache: 'no-store' })
@@ -708,8 +734,6 @@
             } catch (error) {
               if (seq !== shareReqSeq) return
               shareStatus.textContent = '获取网络清单失败：' + String(error?.message ?? error)
-              shareStop.disabled = false
-              shareStop.onclick = () => { closeConnect() }
             }
           }
           /* 开合：连接中心一开两个分区各自就绪——手机访问拉网络清单，
@@ -2184,6 +2208,7 @@
             input.focus()
           }
 
+
           /* ---- 对话轮次收集（大纲 / 导出 / 复制共用）：委托共享转录引擎 ----
              client.transcript.js：官方 DOM → 规范化行 → 按轮分组的唯一采集层，
              与问答折叠同源，官方聊天渲染器改版时只修一处。 */
@@ -2495,11 +2520,11 @@
           settingsButton.setAttribute('aria-haspopup', 'dialog')
           settingsButton.setAttribute('aria-expanded', 'false')
           const stripControls = [
-            { id: 'sidebar-left', label: '左侧栏开关', icon: PANEL_LEFT_SVG, el: sidebarLeftButton },
-            { id: 'sidebar-right', label: '右侧栏开关', icon: PANEL_RIGHT_SVG, el: sidebarRightButton },
-            /* 🌐 连接中心：手机访问 + 服务器切换（换心）合一入口；
+            /* 🌐 连接中心居首：手机访问 + 服务器切换（换心）合一入口；
                服务器分区仅桌面壳出现，按钮本身全端常驻。 */
             { id: 'connect', label: '连接中心', icon: GLOBE_SVG, el: connectButton },
+            { id: 'sidebar-left', label: '左侧栏开关', icon: PANEL_LEFT_SVG, el: sidebarLeftButton },
+            { id: 'sidebar-right', label: '右侧栏开关', icon: PANEL_RIGHT_SVG, el: sidebarRightButton },
             { id: 'theme', label: '主题切换', icon: THEME_SUN_SVG, el: themeButton },
             { id: 'menu', label: '菜单', icon: MENU_SVG, el: menuButton },
             { id: 'settings', label: '设置中心', icon: SLIDERS_SVG, el: settingsButton },
@@ -2536,15 +2561,19 @@
               ? [...savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch'), 'connect']
               : savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch')
           }
-          /* v1.9 起通知中心默认殿后：老存量 order（多为旧默认的快照）一次
-             性把 bell 挪到末位并落 v=2 标记——之后的手动排序不再被覆盖。 */
-          if (savedStrip !== null && savedStrip.v !== 2) {
+          /* v1.9.1 起标题栏新秩序：🌐 连接中心居首、🔔 通知中心殿后。老
+             存量 order（多为旧默认的快照）一次性挪位并落 v=3 标记——
+             之后的手动排序不再被覆盖。 */
+          if (savedStrip !== null && savedStrip.v !== 3) {
             if (savedStrip.order.includes('bell')) {
               savedStrip.order = [...savedStrip.order.filter(x => x !== 'bell'), 'bell']
             }
-            savedStrip.v = 2
+            if (savedStrip.order.includes('connect')) {
+              savedStrip.order = ['connect', ...savedStrip.order.filter(x => x !== 'connect')]
+            }
+            savedStrip.v = 3
             try {
-              localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: savedStrip.hidden, order: savedStrip.order, v: 2 }))
+              localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: savedStrip.hidden, order: savedStrip.order, v: 3 }))
             } catch { /* 忽略 */ }
           }
           const stripIds = stripControls.map(c => c.id)
@@ -2554,7 +2583,7 @@
           for (const id of stripIds) if (!stripOrder.includes(id)) stripOrder.push(id)
           const stripControlOf = (id) => stripControls.find(c => c.id === id)
           const saveStripConfig = () => {
-            try { localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: [...stripHidden], order: stripOrder, v: 2 })) } catch { /* 忽略 */ }
+            try { localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: [...stripHidden], order: stripOrder, v: 3 })) } catch { /* 忽略 */ }
           }
           /* 按清单渲染控件条：data-ctb-hidden 控制显隐，appendChild 顺序即条内顺序。 */
           const applyStripLayout = () => {
