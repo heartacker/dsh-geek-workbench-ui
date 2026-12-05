@@ -20,11 +20,19 @@
     const h = React.createElement
 
     const SNIP_KEY = 'dsh-ctb-snippets'
+    const SNIP_DEFAULT_CAT = '默认'
+    /* 分类：缺省 / 空 = 「默认」（旧数据无此字段一律归默认，免迁移）。 */
+    const snCategoryOf = (s) => {
+      const c = s?.category
+      return typeof c === 'string' && c.trim() !== '' ? c.trim() : SNIP_DEFAULT_CAT
+    }
+    /* 分类筛选记忆（内存级：重开浮层保持上次分类，重载回「全部」）。 */
+    let snLastCat = '全部'
     const DEFAULT_SNIPPETS = [
-      { title: '代码审查', text: '请帮我审查上述改动，重点关注边界条件、潜在 Bug 和性能问题。' },
-      { title: '总结变更', text: '请用简洁的要点总结本次改动的核心内容和影响范围。' },
-      { title: '解释报错', text: '请分析这个报错的根本原因，并给出最小化修复方案。' },
-      { title: '精简回复', text: '请直接给结论和关键代码，不要展开背景铺垫。' },
+      { title: '代码审查', text: '请帮我审查上述改动，重点关注边界条件、潜在 Bug 和性能问题。', category: SNIP_DEFAULT_CAT },
+      { title: '总结变更', text: '请用简洁的要点总结本次改动的核心内容和影响范围。', category: SNIP_DEFAULT_CAT },
+      { title: '解释报错', text: '请分析这个报错的根本原因，并给出最小化修复方案。', category: SNIP_DEFAULT_CAT },
+      { title: '精简回复', text: '请直接给结论和关键代码，不要展开背景铺垫。', category: SNIP_DEFAULT_CAT },
     ]
     /* client.js 的 matchQuery（拼音首字母模糊匹配）运行期注入；
        未注入时回退大小写不敏感子串。 */
@@ -46,7 +54,11 @@
     const loadSnippets = () => {
       try {
         const raw = JSON.parse(localStorage.getItem(SNIP_KEY) || 'null')
-        if (Array.isArray(raw) && raw.length > 0) return raw.filter(s => typeof s?.title === 'string' && typeof s?.text === 'string')
+        if (Array.isArray(raw) && raw.length > 0) {
+          return raw
+            .filter(s => typeof s?.title === 'string' && typeof s?.text === 'string')
+            .map(s => ({ title: s.title, text: s.text, category: snCategoryOf(s) }))
+        }
       } catch { /* 忽略 */ }
       return DEFAULT_SNIPPETS.slice()
     }
@@ -66,9 +78,12 @@
       focusComposer()
     }
 
-    /* ---- 锚定速选浮层（搜索 + 列表 + Enter 插入）----
-       从触发按钮向上展开；外部 pointerdown / Esc 收口；
-       ↑↓ 换行、Enter 插入、底部「管理全库」跳模态。 */
+    /* ---- 锚定速选浮层（搜索 + 列表 + Enter 插入 + 内联新建）----
+       从输入卡片上缘向上展开；外部 pointerdown / Esc 收口；
+       ↑↓ 换行、Enter 插入；底栏「＋ 新建」进内联新建页（标题 + 内容
+       就地保存），搜索无命中时一键「将关键词存为片段」；新建页可
+       「取输入框内容」把刚打的长 Prompt 直接存成片段；「管理全库」
+       跳模态。 */
     function snClosePopover() {
       if (snPopDispose !== null) { try { snPopDispose() } catch { /* 忽略 */ } snPopDispose = null }
       snPop = null
@@ -79,6 +94,9 @@
       const pop = document.createElement('div')
       pop.className = 'dsh-ctb-snip-pop'
       pop.setAttribute('role', 'dialog')
+      /* ---- 速选页 ---- */
+      const pickPage = document.createElement('div')
+      pickPage.className = 'dsh-ctb-snip-pick'
       const input = document.createElement('input')
       input.type = 'text'
       input.className = 'dsh-ctb-snip-search'
@@ -87,8 +105,36 @@
       listEl.className = 'dsh-ctb-snip-list'
       let hi = 0
       let filtered = snippets
+      /* ---- 分类筛选 chips（浮层顶栏：「全部」+ 已有分类，默认在前）---- */
+      /* 分类筛选记忆：重开浮层保持上次选择（snLastCat 记内存）。 */
+      let activeCat = snLastCat
+      const catsRow = document.createElement('div')
+      catsRow.className = 'dsh-ctb-snip-cats'
+      const renderCats = () => {
+        const set = [...new Set(snippets.map(snCategoryOf))]
+        set.sort((a, b) => (a === SNIP_DEFAULT_CAT ? -1 : b === SNIP_DEFAULT_CAT ? 1 : a.localeCompare(b, 'zh')))
+        const cats = ['全部', ...set]
+        if (!cats.includes(activeCat)) activeCat = '全部'
+        catsRow.replaceChildren()
+        for (const cat of cats) {
+          const chip = document.createElement('button')
+          chip.type = 'button'
+          chip.className = 'dsh-ctb-snip-cat' + (cat === activeCat ? ' on' : '')
+          chip.textContent = cat
+          chip.title = cat === '全部' ? '显示全部分类' : '只看「' + cat + '」分类'
+          chip.addEventListener('click', () => {
+            if (activeCat === cat) return
+            activeCat = cat
+            snLastCat = cat
+            hi = 0
+            renderCats()
+            renderList()
+          })
+          catsRow.appendChild(chip)
+        }
+      }
       const renderList = () => {
-        filtered = snippets.filter(s => snFilter(s.title + ' ' + s.text, input.value))
+        filtered = snippets.filter(s => (activeCat === '全部' || snCategoryOf(s) === activeCat) && snFilter(s.title + ' ' + s.text, input.value))
         if (hi >= filtered.length) hi = Math.max(0, filtered.length - 1)
         listEl.replaceChildren()
         filtered.forEach((s, idx) => {
@@ -105,22 +151,39 @@
           row.addEventListener('click', () => insertSnippet(s.text))
           listEl.appendChild(row)
         })
-        if (filtered.length === 0) {
+        const query = input.value.trim()
+        if (filtered.length === 0 && query !== '') {
+          /* 无命中 = 搜索词直接变成新片段（标题取前 12 字）。 */
+          const create = document.createElement('div')
+          create.className = 'dsh-ctb-snip-create'
+          create.textContent = '＋ 将「' + query + '」存为新片段'
+          create.title = '以此内容新建片段'
+          create.addEventListener('click', () => { enterAdd({ title: query.slice(0, 12), text: query, category: activeCat === '全部' ? SNIP_DEFAULT_CAT : activeCat }) })
+          listEl.appendChild(create)
+        } else if (filtered.length === 0) {
           const empty = document.createElement('div')
           empty.className = 'dsh-ctb-snip-empty'
-          empty.textContent = '无匹配片段'
+          empty.textContent = '暂无片段——点「＋ 新建」添加'
           listEl.appendChild(empty)
         }
+        /* 列表行数变化后重定位：底边重新钉在锚上缘（place 见下）。 */
+        place()
       }
       const foot = document.createElement('div')
       foot.className = 'dsh-ctb-snip-foot'
       const hint = document.createElement('span')
-      hint.textContent = '点击插入到输入框'
+      hint.textContent = 'Enter 插入 · ↑↓ 选择'
+      const addBtn = document.createElement('button')
+      addBtn.type = 'button'
+      addBtn.textContent = '＋ 新建'
+      addBtn.title = '新建片段（可取输入框内容）'
+      addBtn.addEventListener('click', () => { enterAdd() })
       const manage = document.createElement('button')
       manage.type = 'button'
       manage.textContent = '管理全库（Ctrl+Shift+K）'
       manage.addEventListener('click', () => { snOpenModal() })
-      foot.append(hint, manage)
+      foot.append(hint, addBtn, manage)
+      pickPage.append(catsRow, input, listEl, foot)
       input.addEventListener('input', () => { hi = 0; renderList() })
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); snClosePopover(); focusComposer() }
@@ -128,14 +191,123 @@
         else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length > 0) { hi = (hi - 1 + filtered.length) % filtered.length; renderList() } }
         else if (e.key === 'Enter') { e.preventDefault(); const pick = filtered[hi]; if (pick !== undefined) insertSnippet(pick.text) }
       })
-      pop.append(input, listEl, foot)
+      /* ---- 新建页（内联添加，保存即回速选页）---- */
+      const addPage = document.createElement('div')
+      addPage.className = 'dsh-ctb-snip-add'
+      addPage.hidden = true
+      /* 标题 + 分类同排；内容多行。 */
+      const headRow = document.createElement('div')
+      headRow.className = 'dsh-ctb-snip-addhead'
+      const titleIn = document.createElement('input')
+      titleIn.type = 'text'
+      titleIn.className = 'dsh-ctb-snip-field'
+      titleIn.placeholder = '片段标题…'
+      const catIn = document.createElement('input')
+      catIn.type = 'text'
+      catIn.className = 'dsh-ctb-snip-field dsh-ctb-snip-catfield'
+      catIn.placeholder = '分类…'
+      catIn.title = '场景分类（同分类可在浮层顶部筛选）'
+      headRow.append(titleIn, catIn)
+      const textIn = document.createElement('textarea')
+      textIn.className = 'dsh-ctb-snip-field dsh-ctb-snip-area'
+      textIn.rows = 3
+      textIn.placeholder = '片段内容…'
+      const addRow = document.createElement('div')
+      addRow.className = 'dsh-ctb-snip-addrow'
+      const grabBtn = document.createElement('button')
+      grabBtn.type = 'button'
+      grabBtn.className = 'ghost'
+      grabBtn.textContent = '取输入框内容'
+      grabBtn.title = '把当前输入框正文填入片段内容'
+      grabBtn.addEventListener('click', () => {
+        try {
+          const area = document.querySelector('[data-slot="conversation.composer.bar"] textarea')
+          const val = area !== null ? String(area.value ?? '').trim() : ''
+          if (val !== '') { textIn.value = val; titleIn.focus() }
+        } catch { /* 输入框不可读 */ }
+      })
+      const cancelBtn = document.createElement('button')
+      cancelBtn.type = 'button'
+      cancelBtn.className = 'ghost'
+      cancelBtn.textContent = '取消'
+      cancelBtn.addEventListener('click', () => { exitAdd() })
+      const saveBtn = document.createElement('button')
+      saveBtn.type = 'button'
+      saveBtn.className = 'primary'
+      saveBtn.textContent = '保存'
+      saveBtn.addEventListener('click', () => { saveNew() })
+      addRow.append(grabBtn, cancelBtn, saveBtn)
+      addPage.append(headRow, textIn, addRow)
+      const enterAdd = (prefill) => {
+        titleIn.value = prefill?.title ?? ''
+        textIn.value = prefill?.text ?? ''
+        catIn.value = prefill?.category ?? (activeCat === '全部' ? SNIP_DEFAULT_CAT : activeCat)
+        pickPage.hidden = true
+        addPage.hidden = false
+        if (titleIn.value === '') titleIn.focus()
+        else textIn.focus()
+        place()
+      }
+      const exitAdd = () => {
+        addPage.hidden = true
+        pickPage.hidden = false
+        input.focus()
+        place()
+      }
+      const saveNew = () => {
+        const t = titleIn.value.trim()
+        const c = textIn.value.trim()
+        if (t === '' || c === '') return
+        const cat = catIn.value.trim() !== '' ? catIn.value.trim() : SNIP_DEFAULT_CAT
+        snippets.unshift({ title: t, text: c, category: cat })
+        saveSnippets(snippets)
+        input.value = ''
+        hi = 0
+        activeCat = cat
+        snLastCat = cat
+        addPage.hidden = true
+        pickPage.hidden = false
+        renderCats()
+        renderList()
+        input.focus()
+      }
+      const onAddKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); exitAdd() }
+        else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNew() }
+        else if (e.key === 'Enter' && e.target === titleIn) {
+          e.preventDefault()
+          if (textIn.value.trim() !== '') saveNew()
+          else textIn.focus()
+        }
+      }
+      titleIn.addEventListener('keydown', onAddKey)
+      textIn.addEventListener('keydown', onAddKey)
+      pop.append(pickPage, addPage)
       document.body.appendChild(pop)
-      /* 锚定：向上展开、右缘对齐触发按钮（钉在视口内）。 */
+      /* 锚定：右缘对齐输入卡片右缘、底边贴输入卡片上缘——浮在整张
+         输入卡上方，不遮输入框本体（触发按钮在工具行里，贴按钮弹会
+         盖住 textarea）；视口内钉住；找不到卡片（理论不会）回退
+         触发按钮锚定。
+         place 在每次 renderList 后重跑：先填列表再量高（首版 bug =
+         拿空列表 85px 定位，列表填充后向下长高把按钮整个盖住），
+         过滤收缩 / 展开时底边始终钉在锚上缘。 */
       const rect = anchor.getBoundingClientRect()
-      const width = pop.offsetWidth
-      const height = pop.offsetHeight
-      pop.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px'
-      pop.style.top = Math.max(8, rect.top - height - 8) + 'px'
+      let anchorRight = rect.right
+      let anchorBottom = rect.top
+      try {
+        const cardSlot = anchor.closest('[data-slot="conversation.composer.bar"]')
+        const card = cardSlot !== null ? (cardSlot.parentElement ?? cardSlot) : null
+        if (card !== null) {
+          const cr = card.getBoundingClientRect()
+          if (cr.width > 0 && cr.height > 0) { anchorRight = cr.right; anchorBottom = cr.top }
+        }
+      } catch { /* 回退触发按钮锚定 */ }
+      const place = () => {
+        const width = pop.offsetWidth
+        const height = pop.offsetHeight
+        pop.style.left = Math.max(8, Math.min(anchorRight - width, window.innerWidth - width - 8)) + 'px'
+        pop.style.top = Math.max(8, anchorBottom - height - 8) + 'px'
+      }
       const onDoc = (e) => { if (snPop === pop && !pop.contains(e.target)) snClosePopover() }
       document.addEventListener('pointerdown', onDoc, true)
       snPop = pop
@@ -192,7 +364,7 @@
         insertSnippet(text)
       }
       const renderList = () => {
-        filtered = snippets.filter(s => snFilter(s.title + ' ' + s.text, input.value))
+        filtered = snippets.filter(s => snFilter(s.title + ' ' + s.text + ' ' + snCategoryOf(s), input.value))
         if (hi >= filtered.length) hi = Math.max(0, filtered.length - 1)
         listEl.replaceChildren()
         filtered.forEach((s, idx) => {
@@ -202,6 +374,15 @@
           name.className = 'dsh-ctb-qs-name'
           name.textContent = s.title + ' — ' + s.text
           name.title = s.text
+          /* 非默认分类行尾挂徽标（与速选浮场同款）。 */
+          const badge = snCategoryOf(s) !== SNIP_DEFAULT_CAT
+            ? (() => {
+                const b = document.createElement('span')
+                b.className = 'dsh-ctb-qs-catbadge'
+                b.textContent = snCategoryOf(s)
+                return b
+              })()
+            : null
           const del = document.createElement('button')
           del.type = 'button'
           del.className = 'dsh-ctb-qs-btn'
@@ -213,7 +394,8 @@
             saveSnippets(snippets)
             renderList()
           })
-          row.append(name, del)
+          if (badge !== null) row.append(name, badge, del)
+          else row.append(name, del)
           row.addEventListener('mouseenter', () => { hi = idx; renderList() })
           row.addEventListener('click', () => insertFromModal(s.text))
           listEl.appendChild(row)
@@ -225,6 +407,11 @@
       titleIn.type = 'text'
       titleIn.placeholder = '新片段标题'
       titleIn.style.maxWidth = '110px'
+      const catIn = document.createElement('input')
+      catIn.type = 'text'
+      catIn.placeholder = '分类'
+      catIn.title = '场景分类（默认 = 「默认」）'
+      catIn.style.maxWidth = '72px'
       const textIn = document.createElement('input')
       textIn.type = 'text'
       textIn.placeholder = '片段内容…'
@@ -235,13 +422,14 @@
         const t = titleIn.value.trim()
         const c = textIn.value.trim()
         if (t === '' || c === '') return
-        snippets.unshift({ title: t, text: c })
+        snippets.unshift({ title: t, text: c, category: catIn.value.trim() !== '' ? catIn.value.trim() : SNIP_DEFAULT_CAT })
         saveSnippets(snippets)
         titleIn.value = ''
         textIn.value = ''
+        catIn.value = ''
         renderList()
       })
-      addBar.append(titleIn, textIn, addBtn)
+      addBar.append(titleIn, catIn, textIn, addBtn)
       input.addEventListener('input', () => { hi = 0; renderList() })
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') { e.preventDefault(); snHost?.closeModal?.() }
