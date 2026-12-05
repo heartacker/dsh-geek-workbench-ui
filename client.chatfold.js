@@ -13,6 +13,18 @@
          （锚点本身是官方 display:contents 包装，不生成盒、压不住）；
        - 高度超过阈值（CF_THRESHOLD_PX）才提供折叠，折叠后保留 CF_PREVIEW_PX
          预览高度 + 底部渐隐，悬浮「收起 / 展开全部」药丸按钮；
+       - 收起结论 = 整轮收起（v1.12.0）：官方过程折叠只压内容不消行，
+         一轮几十个 step 的卡片标题连起来仍几屏——收起 AI 结论时该轮
+         全部过程行（工具卡 / 推理 / 过程条 / 中间步骤）一起隐藏，
+         视野只剩「问题 + 结论预览」，展开全部 = 整轮复原；用户输入行
+         仍只折自身气泡；收起方向带锚点保持（anti layout-shift）滚动
+         补偿：点击的药丸与其后内容留在原视口位置；
+         过程行 ≥2 的轮（过程轮）结论即使短也挂药丸作整轮收起入口
+         （工具密集轮结论常只有一行，过程却几百行）；收起后过程
+         （含中间回答）聚成一条「▸ N 个过程步骤」摘要条，比结论预览矮，
+         平时无底淡显、悬停高亮，点摘要条或结论药丸均可展开；
+         展开 / 收起药丸一律悬停该行浮现（含折叠态「展开全部 ▾」，
+         渐隐线本身已是「还有下文」的线索）；
        - 「全部折叠」= 轮次概览（v1.7.0）：每轮（按 data-chat-turn 分组）
          只留「用户行 + 最后一条结论文本行」两条「收起为预览」样式的预览卡
          （132px + 渐隐 + 「展开全部 ▾」药丸，整行点击展开该轮），其余
@@ -38,6 +50,9 @@
     const CF_PREVIEW_PX = 132
     /* 概览预览：内容不超过该高度视为「短消息」，完全不折叠、无任何 UI。 */
     const CF_TURN_MIN_PX = 140
+    /* 过程行达到此数的轮 = 「过程轮」：结论即使短也挂整轮收起入口
+       （工具密集轮结论常只有一行，过程却几百行——没有入口就没法收）。 */
+    const CF_TURN_MIN_STEPS = 2
     /* 只认 data 属性（官方构建的 class 名带哈希，不可依赖）。 */
     const CF_ROW_SELECTOR = [
       '[data-chat-flow-kind="user"]',
@@ -81,6 +96,14 @@
     const cfTurnOpen = new Set()       // 概览中保持展开的轮次（key#turn）
     const cfTurnCounts = new Map()     // 会话 key → 已折叠轮数
     const cfTurnClicks = new WeakSet() // 已挂「点击展开」监听的行
+    /* ---- 单条模式的整轮折叠：收起结论 = 过程一起收（key#turn）----
+       动机：官方给工具卡 / 推理的过程折叠只压内容不消行——一轮几十个
+       step 的卡片标题连起来仍是几屏；收起结论后视野里应只剩
+       「问题 + 结论预览」，过程行整体隐藏（同概览语义，只作用选定轮）。 */
+    const cfFoldTurns = new Set()
+    /* 过程轮登记（key#turn → true）：每次全量扫描重建，供 cfArm 给短结论
+       行武装「整轮收起」入口。 */
+    let cfProcessTurns = new Set()
     let cfObserver = null
     let cfStyleElement = null
     let cfDisposed = false
@@ -207,6 +230,7 @@
       row.removeAttribute('data-dsh-fold-row')
       row.removeAttribute('data-dsh-fold-kind')
       row.removeAttribute('data-dsh-fold-state')
+      row.removeAttribute('data-dsh-fold-short')
       row.removeAttribute('data-dsh-fold-chars')
     }
     function cfArm(row, allowMeasure, refreshColors) {
@@ -227,7 +251,21 @@
       if (target.getClientRects().length === 0) return
       /* 节流：未到全量扫描窗口的新行留待下轮量测。 */
       if (!allowMeasure) return
-      if (target.scrollHeight <= CF_THRESHOLD_PX) { cfDisarm(row); return }
+      if (target.scrollHeight <= CF_THRESHOLD_PX) {
+        /* 短结论 + 过程轮：仍武装——这颗药丸是整轮收起的唯一入口；
+           标记 data-dsh-fold-short：药丸常显（没有渐隐提示可折叠，
+           药丸本身就是线索）、不加渐隐（短内容没有裁切可言）。 */
+        const turnNum = row.getAttribute('data-chat-turn') ?? ''
+        if (kind !== 'assistant' || turnNum === ''
+          || !cfProcessTurns.has(cfTurnId(cfSessionKey(row), turnNum))) {
+          cfDisarm(row)
+          return
+        }
+        row.setAttribute('data-dsh-fold-short', '')
+      } else if (row.hasAttribute('data-dsh-fold-short')) {
+        /* 结论流式长高了：摘掉短标记，回归常规长文折叠。 */
+        row.removeAttribute('data-dsh-fold-short')
+      }
       row.setAttribute('data-dsh-fold-row', '')
       row.setAttribute('data-dsh-fold-kind', kind)
       target.setAttribute('data-dsh-fold-target', '')
@@ -240,7 +278,7 @@
           String((target.textContent ?? '').replace(/\s+/g, ' ').trim().length))
       }
       let fade = target.querySelector(':scope > .dsh-cf-fade')
-      if (fade === null) {
+      if (fade === null && target.scrollHeight > CF_PREVIEW_PX) {
         fade = document.createElement('div')
         fade.className = 'dsh-cf-fade'
         fade.setAttribute('aria-hidden', 'true')
@@ -253,7 +291,41 @@
         btn.className = 'dsh-cf-toggle'
         btn.addEventListener('click', (event) => {
           event.stopPropagation()
-          cfSetRow(row, !cfCollapsed.has(cfRowKey(row)))
+          const kind = row.getAttribute('data-dsh-fold-kind') ?? ''
+          const scrollEl = document.querySelector('[data-conversation-scroll]')
+          const before = btn.getBoundingClientRect().top
+          if (kind === 'assistant') {
+            /* 结论行收起 = 整轮收起：过程行（工具卡 / 推理 / 过程条 /
+               中间步骤）一起隐藏，视野里只剩「问题 + 结论预览」——
+               官方过程折叠只压内容不消行，几十张卡连起来仍几屏。
+               展开 = 整轮复原；无轮次号的兜底只动本行。 */
+            const turn = row.getAttribute('data-chat-turn') ?? ''
+            const content = row.closest('[data-conversation-content]')
+            const id = content !== null && turn !== '' ? cfTurnId(cfSessionKey(row), turn) : ''
+            if (id === '') {
+              cfSetRow(row, !cfCollapsed.has(cfRowKey(row)))
+            } else if (cfFoldTurns.has(id)) {
+              cfFoldTurns.delete(id)
+              cfRestoreSingleTurn(row)
+            } else {
+              cfFoldTurns.add(id)
+              cfSyncSingleTurns()
+            }
+          } else {
+            /* 用户输入行：只折自己的气泡。 */
+            cfSetRow(row, !cfCollapsed.has(cfRowKey(row)))
+          }
+          /* 锚点保持（anti layout-shift）：收起后按钮与其后内容会整体
+             上移（整轮收起时含过程行高度）——同步回滚 scrollTop 让点击
+             的控件留在原视口位置，只有上方多露出历史，视觉零抖动。
+             展开不补偿：接缝天然稳定、内容从点击处生长 = 阅读起点
+             即点击点（GitHub diff 同款）。折叠无过渡动画（max-height
+             瞬时），测量-变更-再测量-补偿四步同帧完成；scrollTop 顶端
+             自然截断（近顶部时部分补偿）。 */
+          if (scrollEl !== null) {
+            const delta = btn.getBoundingClientRect().top - before
+            if (delta < 0) scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta)
+          }
           cfRefreshCounts()
         })
         target.appendChild(btn)
@@ -272,6 +344,7 @@
           if (cfOverview.size === 0 || !cfOverview.has(cfSessionKey(row))) cfArm(row, false, false)
         }
         if (cfOverview.size > 0) cfSyncTurns()
+        if (cfFoldTurns.size > 0) cfSyncSingleTurns()
         cfRefreshCounts()
         return
       }
@@ -279,10 +352,26 @@
       const scheme = document.documentElement.dataset.ctbScheme ?? ''
       const refreshColors = scheme !== cfLastScheme
       cfLastScheme = scheme
+      /* 过程轮登记（全量扫描重建）：过程行 ≥ CF_TURN_MIN_STEPS 的轮，
+         短结论行也武装整轮收起入口。 */
+      cfProcessTurns = new Set()
+      for (const content of document.querySelectorAll('[data-conversation-content]')) {
+        const key = content.getAttribute('data-conversation-session') ?? 'blank'
+        for (const [turn, list] of cfTranscript.groupTurns(cfTranscript.collectRows(content))) {
+          let process = 0
+          for (const item of list) {
+            if (item.kind === 'user' || item.kind === 'steering') continue
+            if (item.kind === 'assistant-step' && item.part === 'response') continue
+            process += 1
+          }
+          if (process >= CF_TURN_MIN_STEPS) cfProcessTurns.add(cfTurnId(key, turn))
+        }
+      }
       for (const row of document.querySelectorAll(CF_ROW_SELECTOR)) {
         if (cfOverview.size === 0 || !cfOverview.has(cfSessionKey(row))) cfArm(row, true, refreshColors)
       }
       if (cfOverview.size > 0) cfSyncTurns()
+      if (cfFoldTurns.size > 0) cfSyncSingleTurns()
       cfRefreshCounts()
     }
     function cfSchedule() {
@@ -350,6 +439,7 @@
       for (const row of root.querySelectorAll('[data-dsh-turn-fold]')) {
         cfStripRowFoldDecor(row)
         row.removeAttribute('data-dsh-turn-fold')
+        row.removeAttribute('data-dsh-cf-steps')
       }
     }
     /* 概览预览行的渐隐装饰：与逐条折叠的 dsh-cf-fade 同一套视觉。 */
@@ -434,6 +524,86 @@
         cfTurnCounts.set(key, folded)
       }
     }
+    /* ---- 单条模式整轮折叠的标记同步（自愈：React 重渲染丢标记时补回）----
+       折叠轮：user/steering 行保留；最后一条 response（结论）压成预览；
+       其余全部行（工具卡 / 推理 / 过程条 / 中间回答）收进「一条」步骤
+       摘要条（首个过程行化身，比结论预览矮，点它或点结论药丸均展开）。
+       概览态的会话由 cfSyncTurns 接管，此处跳过。 */
+    const cfStepsClicks = new WeakSet()
+    function cfEnsureStepsClick(el) {
+      if (cfStepsClicks.has(el)) return
+      cfStepsClicks.add(el)
+      el.addEventListener('click', (event) => {
+        if (el.getAttribute('data-dsh-turn-fold') !== 'steps') return
+        if (event.button !== 0) return
+        const selection = window.getSelection?.()
+        if (selection !== undefined && selection !== null && String(selection).length > 0) return
+        event.stopPropagation()
+        event.preventDefault()
+        const host = el.closest('[data-chat-turn]')
+        const root = host?.closest('[data-conversation-content]')
+        const key = root?.getAttribute('data-conversation-session') ?? 'blank'
+        const turn = host?.getAttribute('data-chat-turn') ?? ''
+        if (turn === '') return
+        cfFoldTurns.delete(cfTurnId(key, turn))
+        cfRestoreSingleTurn(host)
+        cfRefreshCounts()
+      })
+    }
+    function cfSyncSingleTurns() {
+      for (const content of document.querySelectorAll('[data-conversation-content]')) {
+        const key = content.getAttribute('data-conversation-session') ?? 'blank'
+        if (cfOverview.has(key)) continue
+        const turns = cfTranscript.groupTurns(cfTranscript.collectRows(content))
+        for (const [turn, list] of turns) {
+          if (!cfFoldTurns.has(cfTurnId(key, turn))) continue
+          let lastResponse = -1
+          for (let i = list.length - 1; i >= 0; i -= 1) {
+            const r = list[i]
+            if (r.kind === 'assistant-step' && r.part === 'response') { lastResponse = i; break }
+          }
+          let stepsHead = null
+          let steps = 0
+          for (let i = 0; i < list.length; i += 1) {
+            const r = list[i]
+            if (r.kind === 'user' || r.kind === 'steering') continue
+            if (i === lastResponse) {
+              if (r.el.hasAttribute('data-dsh-fold-row')) cfSetRow(r.el, true)
+              continue
+            }
+            steps += 1
+            if (stepsHead === null) stepsHead = r.el
+            r.el.setAttribute('data-dsh-turn-fold', 'hide')
+          }
+          if (stepsHead !== null) {
+            stepsHead.setAttribute('data-dsh-turn-fold', 'steps')
+            /* attr() 而非 var()：content 里 var 替换出裸数字 token 会让整条
+               声明失效（computed content = none）。 */
+            stepsHead.setAttribute('data-dsh-cf-steps', String(steps))
+            cfEnsureStepsClick(stepsHead)
+          }
+        }
+      }
+    }
+    /* 展开整轮：撤掉该轮全部 hide/steps 标记与步骤计数、response 复位为展开。 */
+    function cfRestoreSingleTurn(row) {
+      const content = row.closest('[data-conversation-content]')
+      if (content === null) return
+      const turn = row.getAttribute('data-chat-turn') ?? ''
+      if (turn === '') return
+      const list = cfTranscript.groupTurns(cfTranscript.collectRows(content)).get(turn) ?? []
+      for (const item of list) {
+        if (item.kind === 'user' || item.kind === 'steering') continue
+        if (item.kind === 'assistant-step' && item.part === 'response') {
+          if (item.el.hasAttribute('data-dsh-fold-row')) cfSetRow(item.el, false)
+        }
+        const mark = item.el.getAttribute('data-dsh-turn-fold')
+        if (mark === 'hide' || mark === 'steps') {
+          item.el.removeAttribute('data-dsh-turn-fold')
+          item.el.removeAttribute('data-dsh-cf-steps')
+        }
+      }
+    }
     function cfEnterOverview() {
       const content = document.querySelector('[data-conversation-content]')
       if (content === null) return 0
@@ -443,9 +613,16 @@
       /* 全部折叠 = 真的全部：不预展开任何轮次（要点开就点预览行）。
          运行中 / 待交互的会话由扫描期动态保持最新一轮展开，跑完自动收起。 */
       for (const id of [...cfTurnOpen]) if (id.startsWith(key + '#')) cfTurnOpen.delete(id)
-      /* 概览态下逐条 132px 折叠无意义：先复位为展开，避免残留。 */
+      /* 概览接管折叠语义：单条整轮折叠态让位（标记由 cfSyncTurns 重打）。 */
+      for (const id of [...cfFoldTurns]) if (id.startsWith(key + '#')) cfFoldTurns.delete(id)
+      /* 概览态下逐条 132px 折叠无意义：先复位为展开，避免残留；
+         短结论过程轮的常显药丸在概览里是杂音——一并解除
+         （退出概览后下一轮全量扫描自动重新武装）。 */
+      for (const row of document.querySelectorAll('[data-dsh-fold-short]')) cfDisarm(row)
       for (const row of document.querySelectorAll('[data-dsh-fold-row]')) cfApply(row, false)
       cfCollapsed.clear()
+      /* 概览有自己的标记体系：先剥净单条模式的 steps/hide 残留再重打。 */
+      cfStripTurnMarks(content)
       cfSyncTurns()
       cfRefreshCounts()
       return cfTurnCounts.get(key) ?? 0
@@ -456,6 +633,8 @@
       cfOverview.delete(key)
       cfTurnCounts.delete(key)
       for (const id of [...cfTurnOpen]) if (id.startsWith(key + '#')) cfTurnOpen.delete(id)
+      /* 「全部展开」语义：单条整轮折叠态一并复位，不复活。 */
+      for (const id of [...cfFoldTurns]) if (id.startsWith(key + '#')) cfFoldTurns.delete(id)
       const content = document.querySelector('[data-conversation-content]')
       if (content !== null) cfStripTurnMarks(content)
       /* 「全部展开」语义：逐条折叠态一并复位。 */
@@ -563,6 +742,9 @@
       '  white-space: nowrap;',
       '  cursor: pointer;',
       '  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);',
+      '  opacity: 0;',
+      '  pointer-events: none;',
+      '  transition: opacity 120ms ease;',
       '}',
       '[data-dsh-fold-kind="user"] .dsh-cf-toggle {',
       '  left: auto;',
@@ -599,6 +781,37 @@
       '}',
       '/* 轮次概览（全部折叠）：每轮「用户 + AI 结论」两条单行预览。 */',
       '[data-dsh-turn-fold="hide"] { display: none !important; }',
+      '/* 单条模式步骤摘要条：整轮过程（工具/推理/中间回答）收成一条，',
+      '   比结论预览（132px）矮；点击展开整轮（与结论药丸等效）。 */',
+      '[data-dsh-turn-fold="steps"] {',
+      '  position: relative;',
+      '  height: 30px !important;',
+      '  max-height: 30px !important;',
+      '  overflow: hidden;',
+      '  cursor: pointer;',
+      '  margin-top: 4px !important;',
+      '  margin-bottom: 4px !important;',
+      '  border-radius: var(--dsw-radius-sm, 8px);',
+      '}',
+      '[data-dsh-turn-fold="steps"] > * { display: none !important; }',
+      '[data-dsh-turn-fold="steps"]::after {',
+      "  content: '▸ ' attr(data-dsh-cf-steps) ' 个过程步骤';",
+      '  position: absolute;',
+      '  inset: 0;',
+      '  display: flex;',
+      '  align-items: center;',
+      '  padding: 0 12px;',
+      '  font-size: 12px;',
+      '  color: var(--dsw-alias-label-tertiary);',
+      '  background: transparent;',
+      '  border-radius: inherit;',
+      '}',
+      '@media (hover: hover) {',
+      '  [data-dsh-turn-fold="steps"]:hover::after {',
+      '    color: var(--dsw-alias-label-primary);',
+      '    background: var(--dsw-alias-interactive-bg-hover);',
+      '  }',
+      '}',
       '[data-dsh-turn-fold="clamp"] {',
       '  position: relative;',
       '  overflow: hidden;',
@@ -810,6 +1023,7 @@
                   for (const content of document.querySelectorAll('[data-conversation-content]')) cfStripTurnMarks(content)
                   cfOverview.clear()
                   cfTurnOpen.clear()
+                  cfFoldTurns.clear()
                   cfTurnCounts.clear()
                   cfCollapsed.clear()
                   cfRefreshCounts()
@@ -827,6 +1041,7 @@
             for (const content of document.querySelectorAll('[data-conversation-content]')) cfStripTurnMarks(content)
             cfOverview.clear()
             cfTurnOpen.clear()
+            cfFoldTurns.clear()
             cfTurnCounts.clear()
             cfCollapsed.clear()
             cfRefreshCounts()
