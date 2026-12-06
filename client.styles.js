@@ -665,8 +665,11 @@
       /* 常驻嵌入（html[data-ctb-outline-embed]，client.js 落标）：面板从浮层
          变成真侧栏——背后就是页面底色，去玻璃 / 圆角 / 投影；聊天列由
          client.js 写 margin-left 让位（过渡规则见下方），与官方左右侧栏
-         同一伸缩模式，正文零遮挡。 */
+         同一伸缩模式，正文零遮挡。层级降到与会话窗口同级（z:1）：官方
+         flyout（body 传送门 + dockkit 浮层 ≈100）打开时盖过大纲，不再
+         被挡；速览态（data-peek）仍是 z:1140 浮层不变。 */
       'html[data-ctb-outline-embed] .dsh-ctb-outline-panel {',
+      '  z-index: 1;',
       '  background: var(--dsw-alias-bg-base);',
       '  backdrop-filter: none;',
       '  border-radius: 0;',
