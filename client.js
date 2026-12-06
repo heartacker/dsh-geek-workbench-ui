@@ -3103,6 +3103,21 @@
               setText(state.stack[k], 'end')
             } catch { /* 忽略 */ }
           }
+          /* 官方 composer 弹层（斜杠命令 / @ 引用 / 技能菜单）打开时焦点留在
+             输入框（combobox 模式，aria-activedescendant 承载高亮），↑↓ 被
+             弹层仲裁消费（arbitrate ≠ pass → preventDefault），光标不动——
+             事后验证法会把「没动」误判成「顶到边界」，用历史条目覆盖正在
+             输入的命令。修复：翻页前查一次弹层在不在。官方触发弹层挂
+             [data-trigger-menu]（关闭即卸载）；其他 combobox 弹层（模型
+             选择器等）用 listbox[aria-activedescendant] 兜住。只在「光标
+             没动、即将翻页」的分支查一次：稳态零成本，无轮询无观察器。 */
+          const composerMenuOpen = () => {
+            try {
+              return document.querySelector(
+                '[data-trigger-menu], [role="listbox"][aria-activedescendant], [data-composer-card] [role="listbox"]',
+              ) !== null
+            } catch { return false }
+          }
           const onKeyDown = (e) => {
             if (!settings.isEnabled('input-history')) return
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
@@ -3118,6 +3133,7 @@
               state.nav = undefined
               const y1 = caretY()
               if (y1 !== null && Math.abs(y1 - nav.y) > 1) return /* 官方移动了：不翻页 */
+              if (composerMenuOpen()) return /* 弹层开着：↑↓ 归弹层导航 */
               navigate(nav.dir) /* 光标被边界挡住：翻页 */
             }, 0)
           }
