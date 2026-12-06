@@ -322,6 +322,17 @@
           const closeWsMenu = () => { wsMenu.hidden = true }
           /* 双列级联：左 = 工作区列表，右 = 选中区的会话；打开时双双勾选当前。 */
           let wsMenuFocus = null
+          /* 按工作区分组（显示层开关，默认关）：开 = 运行区与未读区内部按
+             工作区列表顺序分组（同区同工作区保持原相对序，稳定排序）；
+             已读区与三区队列存储一律不动——「区内永不重排」契约保留在
+             队列层，关掉开关即还原原顺序。开关项在工作区下拉左列底部。 */
+          let tabsWsGroup = false
+          try { tabsWsGroup = localStorage.getItem('dsh-ctb-tabs-wsgroup') === '1' } catch { /* 忽略 */ }
+          const setTabsWsGroup = (on) => {
+            tabsWsGroup = on === true
+            try { localStorage.setItem('dsh-ctb-tabs-wsgroup', tabsWsGroup ? '1' : '0') } catch { /* 忽略 */ }
+            renderTabs()
+          }
           const wsRowKey = (row) => (row === null || row === undefined)
             ? null
             : String(row.id ?? row.path ?? row.title ?? '')
@@ -374,6 +385,29 @@
               })
               left.appendChild(item)
             }
+            /* 左列底部：按工作区分组开关（切换不关菜单，勾选态即时回显）。 */
+            const grpSep = document.createElement('div')
+            grpSep.className = 'label'
+            grpSep.style.cssText = 'margin-top:5px;border-top:0.5px solid var(--dsw-alias-border-l3);padding-top:7px;'
+            left.appendChild(grpSep)
+            const grpBtn = document.createElement('button')
+            grpBtn.type = 'button'
+            grpBtn.className = 'item'
+            if (tabsWsGroup) grpBtn.setAttribute('data-on', '')
+            const grpCheck = document.createElement('span')
+            grpCheck.className = 'check'
+            grpCheck.textContent = '✓'
+            const grpTxt = document.createElement('span')
+            grpTxt.className = 'txt'
+            grpTxt.textContent = '按工作区分组'
+            grpBtn.appendChild(grpCheck)
+            grpBtn.appendChild(grpTxt)
+            grpBtn.title = '运行区与未读区内部按工作区分组排列（已读区不动；关闭即还原原顺序）'
+            grpBtn.addEventListener('click', () => {
+              setTabsWsGroup(!tabsWsGroup)
+              renderWsMenu()
+            })
+            left.appendChild(grpBtn)
             wsMenu.appendChild(left)
             /* 右列：选中区的会话 */
             const right = document.createElement('div')
@@ -1444,14 +1478,39 @@
             saveQueue('dsh-ctb-zone-running', runningQ)
             saveQueue('dsh-ctb-zone-unread', unreadQ)
             saveQueue('dsh-ctb-zone-read', readQ)
+            /* 按工作区分组（显示层，不动上面的队列存储）：运行 / 未读两区
+               内部按工作区列表顺序稳定排序（同工作区保持原相对序，不在任何
+               工作区的排最后）；已读区不动。Ctrl+Tab 轮换序与视觉序同源，
+               一并走显示序。 */
+            let runDisplay = runningQ
+            let unreadDisplay = unreadQ
+            if (tabsWsGroup) {
+              const wsOrder = new Map()
+              let wsIdx = 0
+              for (const row of workspaceRows()) {
+                if (Array.isArray(row?.sessionIds)) {
+                  for (const sid of row.sessionIds) if (!wsOrder.has(sid)) wsOrder.set(sid, wsIdx)
+                }
+                wsIdx += 1
+              }
+              if (wsOrder.size > 0) {
+                const stableByWs = (q) => q
+                  .map((id, i) => ({ id, i }))
+                  .sort((a, b) => (wsOrder.get(a.id) ?? Infinity) - (wsOrder.get(b.id) ?? Infinity) || a.i - b.i)
+                  .map((e) => e.id)
+                runDisplay = stableByWs(runningQ)
+                unreadDisplay = stableByWs(unreadQ)
+              }
+            }
             const pinnedIds = [...pinnedSet].filter(id => known.has(id))
             const pinFilter = id => !pinnedSet.has(id)
-            const zoneRun = [...pinnedIds, ...runningQ.filter(pinFilter).slice(0, 19)]
-            const zoneUnread = unreadQ.filter(pinFilter).slice(0, 10)
+            const zoneRun = [...pinnedIds, ...runDisplay.filter(pinFilter).slice(0, 19)]
+            const zoneUnread = unreadDisplay.filter(pinFilter).slice(0, 10)
             /* 已读区渲染 = 最新入区在前（紧邻完成区），最老在后（⋯ 端）。 */
             const zoneB = readQ.filter(pinFilter).slice().reverse()
-            /* Ctrl+Tab 轮换序 = 三区队列拼接（与条子视觉序一致，折叠在列）。 */
-            window.__dshCtbCycle = [...pinnedIds, ...runningQ.filter(pinFilter), ...unreadQ.filter(pinFilter), ...zoneB]
+            /* Ctrl+Tab 轮换序 = 三区队列拼接（与条子视觉序一致，折叠在列）；
+               分组模式下运行/未读走显示序，轮换序与视觉序保持同源。 */
+            window.__dshCtbCycle = [...pinnedIds, ...runDisplay.filter(pinFilter), ...unreadDisplay.filter(pinFilter), ...zoneB]
             /* 快速切换器条目信息（标题/工作区/状态），与轮换序同源。 */
             const qsInfo = {}
             for (const id of window.__dshCtbCycle) {
