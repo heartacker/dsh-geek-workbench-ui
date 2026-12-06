@@ -665,11 +665,14 @@
       /* 常驻嵌入（html[data-ctb-outline-embed]，client.js 落标）：面板从浮层
          变成真侧栏——背后就是页面底色，去玻璃 / 圆角 / 投影；聊天列由
          client.js 写 margin-left 让位（过渡规则见下方），与官方左右侧栏
-         同一伸缩模式，正文零遮挡。层级降到与会话窗口同级（z:1）：官方
-         flyout（body 传送门 + dockkit 浮层 ≈100）打开时盖过大纲，不再
-         被挡；速览态（data-peek）仍是 z:1140 浮层不变。 */
+         同一伸缩模式，正文零遮挡。层级用 auto（不是小正数！）：官方
+         MenuSurface 全族无 z-index，全靠「打开时 append 到 body 末尾」
+         的 DOM 顺序压人——面板在 init 时已插入，任何打开的官方浮层都
+         排在它之后，天然盖过大纲；写成 z:1/z:1140 反而赢过 z:auto 的
+         官方浮层（v1.15.1 的 z:1 就是这么失效的）。速览态（data-peek）
+         仍是 z:1140 瞬态浮层不变。 */
       'html[data-ctb-outline-embed] .dsh-ctb-outline-panel {',
-      '  z-index: 1;',
+      '  z-index: auto;',
       '  background: var(--dsw-alias-bg-base);',
       '  backdrop-filter: none;',
       '  border-radius: 0;',

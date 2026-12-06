@@ -3,6 +3,18 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.15.2] - 2026-12-06
+
+### 修复
+
+- **嵌入态大纲挡官方 flyout 的真正根因**（v1.15.1 的 z:1 修复无效）：从
+  app.asar 挖出官方 `MenuSurface` 全族样式——`position: relative; 
+  isolation: isolate`，**没有任何 z-index**，全靠「打开时 append 到
+  body 末尾」的 DOM 顺序压人。任何正 z-index（哪怕 1）都会赢过它。
+  嵌入态大纲改为 `z-index: auto` 排回 DOM 序：面板 init 时已插入，
+  一切打开时才挂载的官方浮层都排在它之后，天然盖过大纲；速览态
+  （z:1140 瞬态浮层）不变。
+
 ## [1.15.1] - 2026-12-06
 
 ### 修复
