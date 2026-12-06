@@ -2186,6 +2186,28 @@
           let outlinePeek = false
           let outlineCodeOnly = false
           let outlineQuery = ''
+          /* 聊天在场门控：大纲是会话视图的附属 UI——路由切到无聊天 DOM 的
+             界面（设置页 / 插件市场等）时把手与面板整体隐藏，回到聊天
+             界面自动恢复（常驻态原样回来）。远程换心视图不受影响（webview
+             层 1145/1146 本就盖过把手 1140）。body 结构观察器 + rAF 合并：
+             每帧至多一次 querySelector（约 0.2ms），流式期间无感。 */
+          let outlineChatOn = true
+          let outlineChatQueued = false
+          const syncOutlineChat = () => {
+            outlineChatQueued = false
+            const on = document.querySelector('[data-conversation-scroll]') !== null
+            if (on === outlineChatOn) return
+            outlineChatOn = on
+            outlineRail.toggleAttribute('data-no-chat', !on)
+            outlinePanel.toggleAttribute('data-no-chat', !on)
+          }
+          const outlineRouteObserver = new MutationObserver(() => {
+            if (outlineChatQueued) return
+            outlineChatQueued = true
+            requestAnimationFrame(syncOutlineChat)
+          })
+          outlineRouteObserver.observe(document.body, { childList: true, subtree: true })
+          syncOutlineChat()
           /* 展开状态只记内存（WeakSet 挂在轮次元素上）：默认一问一答（过程
               折叠），点开过的轮次展开全部步骤；换会话 / 重载恢复默认。 */
           const outlineExpanded = new WeakSet()
@@ -2907,7 +2929,7 @@
             clearTimeout(outlinePeekTimer)
             clearTimeout(outlineLeaveTimer)
             try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
-            try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect() } catch { /* 忽略 */ }
+            try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect(); outlineRouteObserver.disconnect() } catch { /* 忽略 */ }
             window.removeEventListener('resize', trackOutlinePlace)
             outlineRail.remove()
             outlinePanel.remove()
