@@ -2186,6 +2186,20 @@
           let outlinePeek = false
           let outlineCodeOnly = false
           let outlineQuery = ''
+          /* 常驻嵌入：面板宽 272px（= client.styles.js 的面板宽），
+             常驻时给聊天滚动列写 margin-left 让位——官方 .scrollBody 是
+             flex 列的拉伸子项，margin 即收窄整列（视图 + composer 一起
+             右移，与官方左右侧栏同一伸缩模式），面板落在让出的沟槽里，
+             不再遮挡正文；速览仍是浮层。React 重挂载会带来无 margin 的
+             新元素：syncOutlineChat 每帧补写（同值写入是样式系统 no-op）。 */
+          const OUTLINE_DOCK_W = 272
+          const applyOutlineDock = () => {
+            try {
+              const scrollEl = document.querySelector('[data-conversation-scroll]')
+              if (scrollEl === null) return
+              scrollEl.style.marginLeft = outlinePinned ? OUTLINE_DOCK_W + 'px' : ''
+            } catch { /* 忽略 */ }
+          }
           /* 聊天在场门控：大纲是会话视图的附属 UI——路由切到无聊天 DOM 的
              界面（设置页 / 插件市场等）时把手与面板整体隐藏，回到聊天
              界面自动恢复（常驻态原样回来）。远程换心视图不受影响（webview
@@ -2193,9 +2207,24 @@
              每帧至多一次 querySelector（约 0.2ms），流式期间无感。 */
           let outlineChatOn = true
           let outlineChatQueued = false
+          /* 轮次属主 key（data-conversation-session）：面板可见时对比它，
+             换会话即自动重渲染大纲列表（此前需手动点刷新或重开面板）。 */
+          let outlineSessionKey = undefined
           const syncOutlineChat = () => {
             outlineChatQueued = false
-            const on = document.querySelector('[data-conversation-scroll]') !== null
+            const scrollEl = document.querySelector('[data-conversation-scroll]')
+            const on = scrollEl !== null
+            /* 常驻嵌入自愈：换会话 / React 重挂载带来新的无 margin 元素时补写。 */
+            if (on && outlinePinned) scrollEl.style.marginLeft = OUTLINE_DOCK_W + 'px'
+            /* 会话切换自刷新：本函数本就随 body 变更 rAF 合并运行，key 对比
+               保证只在真正换会话时走一次 renderOutlinePanel，稳态零成本。 */
+            if (on && !outlinePanel.hidden
+              && (document.querySelector('[data-conversation-content]')
+                ?.getAttribute('data-conversation-session') ?? '') !== outlineSessionKey) {
+              renderOutlinePanel()
+            } else if (!on) {
+              outlineSessionKey = undefined
+            }
             if (on === outlineChatOn) return
             outlineChatOn = on
             outlineRail.toggleAttribute('data-no-chat', !on)
@@ -2216,6 +2245,9 @@
             if (outlinePanel.hidden) return
             const listEl = outlinePanel.querySelector('.dsh-ctb-outline-list')
             if (listEl === null) return
+            /* 记录轮次属主：syncOutlineChat 靠对比它感知会话切换。 */
+            outlineSessionKey = document.querySelector('[data-conversation-content]')
+              ?.getAttribute('data-conversation-session') ?? ''
             const groups = []
             for (const t of collectConversationTurns()) {
               const last = groups[groups.length - 1]
@@ -2341,7 +2373,8 @@
           const outlineToggleBtn = outlinePanel.querySelector('.mclear')
           /* 惰性闭包：toggleOutline 在下方才定义（TDZ），点击时才求值。 */
           outlineToggleBtn.addEventListener('click', () => toggleOutline())
-          /* 面板全高贴聊天列左缘（顶到滚动区顶、底到窗口底），把手只在收起态露出。
+          /* 面板全高：常驻时贴在聊天列让出的沟槽里（顶到滚动区顶、底到窗口
+              底），速览时浮在聊天左缘盖住把手位置；把手只在收起态露出。
              位置跟随侧边栏（同工作区按钮 wsButton 的定位策略，三件套）：
              ① ResizeObserver 观察官方侧栏元素本体（拖宽逐帧触发）；
              ② MutationObserver 观察 html 内联变量——侧栏开合时「位置变、
@@ -2367,7 +2400,9 @@
               const rect = scrollEl.getBoundingClientRect()
               if (rect.width > 0) {
                 railLeft = Math.max(6, Math.round(rect.left + 6))
-                panelLeft = Math.max(0, Math.round(rect.left))
+                /* 常驻嵌入：rect.left 已含让位 margin，减去面板宽 = 让出的
+                   沟槽左缘（贴侧栏右缘）；速览浮层仍贴聊天列左缘。 */
+                panelLeft = Math.max(0, Math.round(rect.left) - (outlinePinned ? OUTLINE_DOCK_W : 0))
                 panelTop = Math.max(0, Math.round(rect.top))
               }
             }
@@ -2395,6 +2430,9 @@
             const visible = outlinePinned || outlinePeek
             outlinePanel.hidden = !visible
             outlinePanel.toggleAttribute('data-peek', outlinePeek && !outlinePinned)
+            /* 常驻 = 嵌入侧栏：根标 + 聊天列让位 margin 一起落地；收起即还原。 */
+            root.toggleAttribute('data-ctb-outline-embed', outlinePinned)
+            applyOutlineDock()
             /* 面板盖住把手位置：展开时把手隐身，收起即复位（悬停区域随之换成面板）。 */
             outlineRail.style.visibility = visible ? 'hidden' : ''
             outlineRail.toggleAttribute('data-on', outlinePinned)
@@ -2931,6 +2969,13 @@
             try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
             try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect(); outlineRouteObserver.disconnect() } catch { /* 忽略 */ }
             window.removeEventListener('resize', trackOutlinePlace)
+            /* 常驻嵌入清理：还原聊天列让位 margin 与根标（HMR 重挂会先清再装）。
+               不走 applyOutlineDock——此刻 outlinePinned 仍可能为 true。 */
+            root.removeAttribute('data-ctb-outline-embed')
+            try {
+              const dockEl = document.querySelector('[data-conversation-scroll]')
+              if (dockEl !== null) dockEl.style.marginLeft = ''
+            } catch { /* 忽略 */ }
             outlineRail.remove()
             outlinePanel.remove()
             tabsStrip.removeEventListener('wheel', onTabsWheel)

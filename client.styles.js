@@ -650,6 +650,23 @@
       '@keyframes dsh-outline-in { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }',
       '.dsh-ctb-outline-panel[hidden] { display: none }',
       '.dsh-ctb-outline-panel[data-peek] { box-shadow: 4px 0 14px rgba(0,0,0,0.08) }',
+      /* 常驻嵌入（html[data-ctb-outline-embed]，client.js 落标）：面板从浮层
+         变成真侧栏——背后就是页面底色，去玻璃 / 圆角 / 投影；聊天列由
+         client.js 写 margin-left 让位（过渡规则见下方），与官方左右侧栏
+         同一伸缩模式，正文零遮挡。 */
+      'html[data-ctb-outline-embed] .dsh-ctb-outline-panel {',
+      '  background: var(--dsw-alias-bg-base);',
+      '  backdrop-filter: none;',
+      '  border-radius: 0;',
+      '  box-shadow: none;',
+      '  animation: none;',
+      '}',
+      /* 聊天列让位过渡：只挂 margin-left（官方从不动画 margin，零干扰）；
+         尊重系统减弱动效。 */
+      '[data-conversation-scroll] { transition: margin-left 180ms cubic-bezier(0.2, 0.8, 0.3, 1) }',
+      '@media (prefers-reduced-motion: reduce) {',
+      '  [data-conversation-scroll] { transition: none }',
+      '}',
       '.dsh-ctb-outline-head {',
       '  display: flex; align-items: center; justify-content: space-between; gap: 6px;',
       '  padding: 11px 10px 7px;',
