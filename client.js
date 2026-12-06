@@ -2214,6 +2214,14 @@
             outlineChatQueued = false
             const scrollEl = document.querySelector('[data-conversation-scroll]')
             const on = scrollEl !== null
+            /* 图表画廊兼容：dsh-diagram-view 的全屏画廊层 z-index ≈100，低于
+               本面板 1080——画廊打开时大纲（把手 + 面板）整体隐身，关闭即恢复。
+               画廊元素的挂载 / 卸载本身就是 body 变更，会被本观察器捕获，
+               无需新增监听。 */
+            try {
+              root.toggleAttribute('data-ctb-gallery-on',
+                document.querySelector('.dsh-diagram-view-gallery') !== null)
+            } catch { /* 忽略 */ }
             /* 常驻嵌入自愈：换会话 / React 重挂载带来新的无 margin 元素时补写。 */
             if (on && outlinePinned) scrollEl.style.marginLeft = OUTLINE_DOCK_W + 'px'
             /* 会话切换自刷新：本函数本就随 body 变更 rAF 合并运行，key 对比

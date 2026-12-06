@@ -3,6 +3,16 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.13.1] - 2026-12-06
+
+### 修复
+
+- **图表画廊兼容**：dsh-diagram-view 的全屏画廊层 z-index 约 100，低于大纲
+  浮层的 1080——画廊打开时大纲（把手 + 面板，含常驻嵌入态）悬浮在画廊
+  上面。现在检测到 `.dsh-diagram-view-gallery` 挂载即给 `<html>` 落
+  `data-ctb-gallery-on` 标（随既有 body 观察器运行，零新增监听），
+  大纲整体隐身，画廊关闭自动恢复。
+
 ## [1.13.0] - 2026-12-06
 
 ### 修复

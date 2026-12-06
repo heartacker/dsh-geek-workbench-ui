@@ -657,6 +657,11 @@
       '@keyframes dsh-outline-in { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }',
       '.dsh-ctb-outline-panel[hidden] { display: none }',
       '.dsh-ctb-outline-panel[data-peek] { box-shadow: 4px 0 14px rgba(0,0,0,0.08) }',
+      /* 图表画廊兼容（client.js 随 body 变更落标）：dsh-diagram-view 的全屏
+         画廊层 z-index ≈ dockkit-float-layer+40 ≈ 100，低于大纲的 1080——
+         画廊打开期间大纲把手与面板整体隐身（含常驻嵌入态），关闭即恢复。 */
+      'html[data-ctb-gallery-on] .dsh-ctb-outline-rail,',
+      'html[data-ctb-gallery-on] .dsh-ctb-outline-panel { display: none !important; }',
       /* 常驻嵌入（html[data-ctb-outline-embed]，client.js 落标）：面板从浮层
          变成真侧栏——背后就是页面底色，去玻璃 / 圆角 / 投影；聊天列由
          client.js 写 margin-left 让位（过渡规则见下方），与官方左右侧栏
