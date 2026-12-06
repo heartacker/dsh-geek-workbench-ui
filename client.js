@@ -2225,10 +2225,12 @@
             /* 常驻嵌入自愈：换会话 / React 重挂载带来新的无 margin 元素时补写。 */
             if (on && outlinePinned) scrollEl.style.marginLeft = OUTLINE_DOCK_W + 'px'
             /* 会话切换自刷新：本函数本就随 body 变更 rAF 合并运行，key 对比
-               保证只在真正换会话时走一次 renderOutlinePanel，稳态零成本。 */
+               保证只在真正换会话时走一次 renderOutlinePanel，稳态零成本。
+               过滤状态一并清空——新会话不该继承旧会话的过滤词。 */
             if (on && !outlinePanel.hidden
               && (document.querySelector('[data-conversation-content]')
                 ?.getAttribute('data-conversation-session') ?? '') !== outlineSessionKey) {
+              resetOutlineFilter()
               renderOutlinePanel()
             } else if (!on) {
               outlineSessionKey = undefined
@@ -2284,36 +2286,47 @@
               const kidHits = g.children.filter(match)
               if (filtering && !headHit && kidHits.length === 0) continue
               shown += 1
-              const expanded = filtering ? true : (g.head === null || outlineExpanded.has(g.head.el))
+              /* 展开键：有头用头元素，无头组（压缩 / 上下文前缀）用首行元素——
+                 无头组不再默认整组展开（那是「所有 step 都列出来」的另一条
+                 来路），与有头组同一套折叠语义。 */
+              const expandKey = g.head !== null ? g.head.el : g.children[0]?.el
+              const expanded = filtering ? true : (expandKey !== undefined && outlineExpanded.has(expandKey))
               /* 一问一答：默认只显示「最后一条 AI 回答」，其余为过程步骤。 */
               let lastAnswer = -1
               for (let i = g.children.length - 1; i >= 0; i -= 1) {
                 if (g.children[i].role === 'assistant') { lastAnswer = i; break }
               }
               const stepsCount = g.children.length - (lastAnswer >= 0 ? 1 : 0)
-              if (g.head !== null) {
+              /* 头行：有头 = 提问；无头组（压缩 / 上下文 / 系统前缀行）= ⋯ 前缀行，
+                 同样可点击跳转、可折叠——不再默认整组平铺。 */
+              if (g.head !== null || g.children.length > 0) {
+                const headless = g.head === null
+                const headTarget = headless ? g.children[0] : g.head
                 const head = document.createElement('div')
                 head.className = 'dsh-ctb-outline-ghead'
                 head.setAttribute('role', 'button')
-                const caret = document.createElement('button')
-                caret.type = 'button'
-                caret.className = 'dsh-ctb-outline-caret'
-                caret.textContent = expanded ? '▾' : '▸'
-                caret.title = expanded ? '收起过程步骤（只看问答）' : '展开全部过程步骤'
-                caret.addEventListener('click', (e) => {
-                  e.stopPropagation()
-                  if (outlineExpanded.has(g.head.el)) outlineExpanded.delete(g.head.el)
-                  else outlineExpanded.add(g.head.el)
-                  renderOutlinePanel()
-                })
+                if (expandKey !== undefined) {
+                  const caret = document.createElement('button')
+                  caret.type = 'button'
+                  caret.className = 'dsh-ctb-outline-caret'
+                  caret.textContent = expanded ? '▾' : '▸'
+                  caret.title = expanded ? '收起过程步骤（只看问答）' : '展开全部过程步骤'
+                  caret.addEventListener('click', (e) => {
+                    e.stopPropagation()
+                    if (outlineExpanded.has(expandKey)) outlineExpanded.delete(expandKey)
+                    else outlineExpanded.add(expandKey)
+                    renderOutlinePanel()
+                  })
+                  head.appendChild(caret)
+                }
                 const num = document.createElement('span')
                 num.className = 'dsh-ctb-outline-idx'
-                num.textContent = '#' + String(userNo)
+                num.textContent = headless ? '⋯' : '#' + String(userNo)
                 const txt = document.createElement('span')
                 txt.className = 'dsh-ctb-outline-txt'
-                txt.textContent = outlinePreview(g.head.text, 48)
-                head.append(caret, num, txt)
-                head.addEventListener('click', () => gotoTurn(g.head))
+                txt.textContent = outlinePreview(headTarget.text, 48)
+                head.append(num, txt)
+                head.addEventListener('click', () => gotoTurn(headTarget))
                 listEl.appendChild(head)
               }
               const renderKid = (t, wrap) => {
@@ -2340,7 +2353,7 @@
               kidsWrap.className = 'dsh-ctb-outline-kids'
               if (filtering) {
                 for (const t of kidHits) renderKid(t, kidsWrap)
-              } else if (expanded || g.head === null) {
+              } else if (expanded) {
                 for (const t of g.children) renderKid(t, kidsWrap)
               } else {
                 /* 一问一答默认态：「N 个过程」折叠行 + 最后一条回答。 */
@@ -2351,7 +2364,7 @@
                   steps.textContent = '▸ ' + String(stepsCount) + ' 个过程'
                   steps.title = '展开全部过程步骤'
                   steps.addEventListener('click', () => {
-                    if (g.head !== null) outlineExpanded.add(g.head.el)
+                    if (expandKey !== undefined) outlineExpanded.add(expandKey)
                     renderOutlinePanel()
                   })
                   kidsWrap.appendChild(steps)
@@ -2378,6 +2391,15 @@
             renderOutlinePanel()
           })
           outlinePanel.querySelector('.ref-btn').addEventListener('click', renderOutlinePanel)
+          /* 过滤状态不粘滞：面板关闭 / 换会话即清空——大纲重新打开永远回到
+             干净的一问一答默认态（残留过滤曾让列表以全展开态渲染，看起来
+             就是「所有 step 都列出来」）。 */
+          const resetOutlineFilter = () => {
+            outlineQuery = ''
+            outlineCodeOnly = false
+            outlineInput.value = ''
+            outlineCodeBtn.removeAttribute('data-on')
+          }
           const outlineToggleBtn = outlinePanel.querySelector('.mclear')
           /* 惰性闭包：toggleOutline 在下方才定义（TDZ），点击时才求值。 */
           outlineToggleBtn.addEventListener('click', () => toggleOutline())
@@ -2449,6 +2471,8 @@
             else { outlineToggleBtn.textContent = '«'; outlineToggleBtn.title = '收起（Esc）' }
             outlineToggleBtn.toggleAttribute('data-pin', outlinePeek && !outlinePinned)
             if (visible) { trackOutlinePlace(); renderOutlinePanel() }
+            /* 关闭即清过滤：下次打开（无论速览还是常驻）都是干净的一问一答。 */
+            else resetOutlineFilter()
           }
           const setOutlinePinned = (on) => {
             outlinePinned = on
