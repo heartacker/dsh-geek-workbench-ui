@@ -60,7 +60,7 @@
         if (text.length === 0) continue
         const role = row.kind === 'user' || row.kind === 'steering' ? 'user'
           : row.kind === 'assistant-step' ? 'assistant' : ''
-        turns.push({ el: row.el, role, text, hasCode: row.el.querySelector('pre, code') !== null })
+        turns.push({ el: row.el, role, text, turn: row.turn, hasCode: row.el.querySelector('pre, code') !== null })
       }
       if (turns.length > 0) return turns
       /* 回退：非 chat 目标（无轮次标注）沿用直接子块扫描。 */
@@ -72,6 +72,7 @@
       return blocks.map(el => ({
         el,
         role: '',
+        turn: '',
         text: (el.textContent ?? '').trim(),
         hasCode: el.querySelector('pre, code') !== null,
       }))

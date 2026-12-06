@@ -2247,6 +2247,26 @@
           })
           outlineRouteObserver.observe(document.body, { childList: true, subtree: true })
           syncOutlineChat()
+          /* 官方 turnOutline 投影（dsh-session-turn-outline 宿主全量计算）：
+             每轮 {turn, seq, prompt, response}、升序，含未加载进 DOM 的旧轮。
+             与 subagentCatalog 同通道（projectionsBySession[sid].values）。
+             渲染时机不变（打开 / 切会话 / 过滤时读一次快照）；缺投影时触发
+             一次补算，落地后由下方等待订阅补渲染一次——只在等待期间看
+             投影是否真的到了，流式列表更新不放大渲染频率。 */
+          let outlineProjPending = false
+          const outlineProjRefreshed = new Set()
+          const readTurnOutline = (sid) => {
+            try {
+              const value = ctx.sessions.list.getSnapshot()
+                ?.projectionsBySession?.[sid]?.values?.turnOutline
+              if (Array.isArray(value)) return value
+            } catch { /* 服务不可用：仅 DOM 采集 */ }
+            return undefined
+          }
+          const stopOutlineProj = ctx.sessions.list.subscribe(() => {
+            if (!outlineProjPending || outlinePanel.hidden) return
+            if (readTurnOutline(outlineSessionKey) !== undefined) renderOutlinePanel()
+          })
           /* 展开状态只记内存（WeakSet 挂在轮次元素上）：默认一问一答（过程
               折叠），点开过的轮次展开全部步骤；换会话 / 重载恢复默认。 */
           const outlineExpanded = new WeakSet()
@@ -2258,12 +2278,47 @@
             /* 记录轮次属主：syncOutlineChat 靠对比它感知会话切换。 */
             outlineSessionKey = document.querySelector('[data-conversation-content]')
               ?.getAttribute('data-conversation-session') ?? ''
+            const rows = collectConversationTurns()
             const groups = []
-            for (const t of collectConversationTurns()) {
+            for (const t of rows) {
               const last = groups[groups.length - 1]
               if (t.role === 'user') groups.push({ head: t, children: [] })
               else if (last !== undefined) last.children.push(t)
               else groups.push({ head: null, children: [t] })
+            }
+            /* turnOutline 投影合并（接法 A）：DOM 轮次号集合之外的投影条目
+               = 未加载轮（聊天窗口是日志尾部，窗口外基本是更早轮）。渲染为
+               置灰预览行——只有问/答摘要，不可跳转（按 seq 翻页加载是
+               ChatView 内部行为，无插件入口）。 */
+            const projection = outlineSessionKey === '' ? undefined : readTurnOutline(outlineSessionKey)
+            outlineProjPending = false
+            const loadedTurns = new Set()
+            for (const t of rows) {
+              const n = Number(t.turn)
+              if (Number.isSafeInteger(n) && n >= 0) loadedTurns.add(n)
+            }
+            let maxLoaded = -Infinity
+            for (const n of loadedTurns) {
+              if (n > maxLoaded) maxLoaded = n
+            }
+            const unloadedOlder = []
+            const unloadedNewer = []
+            if (projection !== undefined) {
+              outlineProjRefreshed.delete(outlineSessionKey)
+              for (const e of projection) {
+                const n = e?.turn
+                if (!Number.isSafeInteger(n) || n < 0 || loadedTurns.has(n)) continue
+                if (outlineCodeOnly) continue /* 投影无代码信息：含代码过滤下不参与 */
+                const prompt = typeof e.prompt === 'string' ? e.prompt : ''
+                const response = typeof e.response === 'string' ? e.response : ''
+                if (outlineQuery !== '' && !matchQuery(prompt + ' ' + response, outlineQuery)) continue
+                if (maxLoaded >= 0 && n > maxLoaded) unloadedNewer.push(e)
+                else unloadedOlder.push(e)
+              }
+            } else if (outlineSessionKey !== '' && !outlineProjRefreshed.has(outlineSessionKey)) {
+              outlineProjRefreshed.add(outlineSessionKey)
+              outlineProjPending = true
+              try { void ctx.sessions.refreshProjections(outlineSessionKey).catch(() => {}) } catch { /* 忽略 */ }
             }
             listEl.replaceChildren()
             const filtering = outlineQuery !== '' || outlineCodeOnly
@@ -2278,6 +2333,36 @@
               /* 速览模式点完即收；常驻模式保持展开继续浏览。 */
               if (!outlinePinned) { outlinePeek = false; applyOutlineOpen() }
             }
+            /* 未加载轮段渲染：投影契约升序，旧轮段排列表最前（加载窗口是
+               日志尾部）；过滤词命中同样参与（投影层先匹配，零 DOM 成本）。 */
+            const renderUnloaded = (entries, label) => {
+              if (entries.length === 0) return
+              const sec = document.createElement('div')
+              sec.className = 'dsh-ctb-outline-sec'
+              sec.textContent = label
+              listEl.appendChild(sec)
+              for (const e of entries) {
+                const prompt = typeof e.prompt === 'string' ? e.prompt : ''
+                const response = typeof e.response === 'string' ? e.response : ''
+                const btn = document.createElement('button')
+                btn.type = 'button'
+                btn.className = 'dsh-ctb-outline-item dsh-ctb-outline-unloaded'
+                const num = document.createElement('span')
+                num.className = 'dsh-ctb-outline-idx'
+                num.textContent = '#' + String(e.turn)
+                const txt = document.createElement('span')
+                txt.className = 'dsh-ctb-outline-txt'
+                txt.textContent = outlinePreview(prompt !== '' ? prompt : response !== '' ? response : '第 ' + String(e.turn) + ' 轮', 48)
+                btn.append(num, txt)
+                const tip = []
+                if (prompt !== '') tip.push('问：' + prompt)
+                if (response !== '') tip.push('答：' + response)
+                btn.title = tip.join('\n') + (tip.length > 0 ? '\n' : '') + '未加载轮：在聊天中向上翻页加载后可跳转'
+                btn.addEventListener('click', () => showToast('该轮尚未加载——在聊天中向上翻页加载后再跳转'))
+                listEl.appendChild(btn)
+              }
+            }
+            renderUnloaded(unloadedOlder, '更早 · 未加载')
             let userNo = 0
             let shown = 0
             for (const g of groups) {
@@ -2373,7 +2458,8 @@
               }
               if (kidsWrap.childElementCount > 0) listEl.appendChild(kidsWrap)
             }
-            if (shown === 0) {
+            renderUnloaded(unloadedNewer, '更新 · 未加载')
+            if (shown === 0 && unloadedOlder.length === 0 && unloadedNewer.length === 0) {
               const empty = document.createElement('div')
               empty.className = 'mempty'
               empty.style.cssText = 'font-size:12px;color:var(--dsw-alias-label-tertiary);text-align:center;padding:20px 8px;'
@@ -3000,6 +3086,7 @@
             clearTimeout(outlineLeaveTimer)
             try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
             try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect(); outlineRouteObserver.disconnect() } catch { /* 忽略 */ }
+            try { stopOutlineProj() } catch { /* 已退订 */ }
             window.removeEventListener('resize', trackOutlinePlace)
             /* 常驻嵌入清理：还原聊天列让位 margin 与根标（HMR 重挂会先清再装）。
                不走 applyOutlineDock——此刻 outlinePinned 仍可能为 true。 */

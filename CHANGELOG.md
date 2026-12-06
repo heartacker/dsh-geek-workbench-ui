@@ -3,6 +3,20 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.14.0] - 2026-12-06
+
+### 新增
+
+- **大纲接入官方 turnOutline 投影（接法 A）**：对话大纲现在合并宿主侧
+  全量轮次投影（`dsh-session-turn-outline`，与 subagentCatalog 同通道
+  `projectionsBySession[sid].values.turnOutline`），DOM 加载窗口之外的
+  旧轮以置灰预览行补齐（「更早 · 未加载」段，升序排在列表最前）——
+  超长会话大纲不再只看得见已渲染部分。预览文本（问/答摘要）与轮次
+  过滤直接吃投影字符串（零 DOM 成本）；未加载轮不可跳转（按 seq 翻页
+  加载是 ChatView 内部行为，无插件入口），点击给出提示。缺投影时触发
+  一次补算，落地后由等待订阅补渲染（仅等待期间检查，流式更新不放大
+  渲染频率）。
+
 ## [1.13.2] - 2026-12-06
 
 ### 修复
