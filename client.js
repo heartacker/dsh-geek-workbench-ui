@@ -785,7 +785,9 @@
               if (seq !== shareReqSeq) return
               if (data.error !== undefined) throw new Error(data.error)
               shareTitle.textContent = '手机访问 · ' + data.label + '（' + data.ip + '）'
-              shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录'
+              /* token 是进程级的：软件重启即换新，旧链接 / 旧码失效——
+                 与「30 天免登录」并排写明，别只报喜。 */
+              shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录（软件重启后 token 换新，届时重新扫码 / 复制）'
               shareUrl.textContent = maskShareUrl(data.url)
               shareQr.src = '/titlebar-tools/web-server?network=' + encoded + '&format=qr'
               shareOpen.disabled = false
@@ -2349,6 +2351,12 @@
              每帧至多一次 querySelector（约 0.2ms），流式期间无感。 */
           let outlineChatOn = true
           let outlineChatQueued = false
+          /* 放置自愈状态（声明提前：syncOutlineChat 在初始化即被调用）。
+             outlineBoundScrollEl = 已绑 ResizeObserver 的聊天滚动节点；
+             侧栏节点记在 observedOutlineSidebar（trackOutlinePlace 赋值）。 */
+          let outlineBoundScrollEl = null
+          let outlineTrackQueued = false
+          let observedOutlineSidebar = null
           /* 轮次属主 key（data-conversation-session）：面板可见时对比它，
              换会话即自动重渲染大纲列表（此前需手动点刷新或重开面板）。 */
           let outlineSessionKey = undefined
@@ -2366,6 +2374,16 @@
             } catch { /* 忽略 */ }
             /* 常驻嵌入自愈：换会话 / React 重挂载带来新的无 margin 元素时补写。 */
             if (on && outlinePinned) scrollEl.style.marginLeft = OUTLINE_DOCK_W + 'px'
+            /* 放置自愈：React 重挂载会替换 conversation DOM / 侧栏节点，已绑的
+               ResizeObserver 挂在旧节点上永远不再触发——把手就滞留旧位（侧栏
+               展开后像「跑进侧栏最左边」）。检测换节点 / 侧栏失联 → rAF 换绑
+               + 重定位（初始化调用走 rAF，此刻 trackOutlinePlace 必已就绪）。 */
+            if (on && !outlineTrackQueued
+              && (outlineBoundScrollEl !== scrollEl
+                || (observedOutlineSidebar !== null && !observedOutlineSidebar.isConnected))) {
+              outlineTrackQueued = true
+              requestAnimationFrame(() => { outlineTrackQueued = false; trackOutlinePlace() })
+            }
             /* 会话切换自刷新：本函数本就随 body 变更 rAF 合并运行，key 对比
                保证只在真正换会话时走一次 renderOutlinePanel，稳态零成本。
                过滤状态一并清空——新会话不该继承旧会话的过滤词。 */
@@ -2635,20 +2653,20 @@
               底），速览时浮在聊天左缘盖住把手位置；把手只在收起态露出。
              位置跟随侧边栏（同工作区按钮 wsButton 的定位策略，三件套）：
              ① ResizeObserver 观察官方侧栏元素本体（拖宽逐帧触发）；
-             ② MutationObserver 观察 html 内联变量——侧栏开合时「位置变、
-                尺寸不变」，ResizeObserver 捕捉不到，变量先变；
-             ③ 0/150/350ms 短促多次重定位，兜住开合动画的中间帧。
+             ② MutationObserver 观察 html/body 内联变量与 class——侧栏
+                开合时「位置变、尺寸不变」，ResizeObserver 捕捉不到，变量先变；
+             ③ 0/150/350/800ms 短促多次重定位，兜住开合动画的中间帧与慢尾巴。
              findSidebarEl 复用标签条定位的同一发现器（sidebarCol → aside
              → logoRow 父级），侧栏 DOM 重建时自动换绑。 */
-          let observedOutlineSidebar = null
           const outlineSidebarObserver = new ResizeObserver(() => { syncOutlinePlace() })
           const outlineBurst = () => {
-            for (const delay of [0, 150, 350]) {
+            for (const delay of [0, 150, 350, 800]) {
               window.setTimeout(() => { syncOutlinePlace() }, delay)
             }
           }
           const outlineVarObserver = new MutationObserver(outlineBurst)
-          outlineVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+          outlineVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+          try { outlineVarObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] }) } catch { /* 忽略 */ }
           const syncOutlinePlace = () => {
             let railLeft = 10
             let panelLeft = 8
@@ -2677,6 +2695,7 @@
               outlineResizeObserver = new ResizeObserver(syncOutlinePlace)
               outlineResizeObserver.observe(scrollEl)
             }
+            outlineBoundScrollEl = scrollEl
             const sidebarEl = findSidebarEl()
             if (sidebarEl !== null && observedOutlineSidebar !== sidebarEl) {
               if (observedOutlineSidebar !== null) outlineSidebarObserver.unobserve(observedOutlineSidebar)

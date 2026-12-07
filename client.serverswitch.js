@@ -23,6 +23,7 @@
          后自动拿到新值（AC5），无需手工更新。 */
     const BACK_KEY = 'dsh-ss-back'
     const HEART_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 13.7C8 13.7 2.3 10.3 2.3 6.5C2.3 4.5 3.8 3.1 5.5 3.1C6.5 3.1 7.5 3.7 8 4.6C8.5 3.7 9.5 3.1 10.5 3.1C12.2 3.1 13.7 4.5 13.7 6.5C13.7 10.3 8 13.7 8 13.7Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
+    const SWAP_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M12.8 5.4H4.4l2.2-2.2M3.2 10.6h8.4l-2.2 2.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
     let Ctx = null
     let Settings = null
@@ -43,9 +44,14 @@
     let onDocPointerDown = null
     let onDocKeyDown = null
     let editingId = null
-    let remote = null /* 桌面壳内嵌层状态（见「桌面壳内嵌」节） */
-    let remoteSeq = 0 /* 内嵌层代次：acquire 异步期间防新旧层错接 */
+    let remoteHost = null /* 桌面壳内嵌层宿主（单实例叠放多 webview，见「桌面壳内嵌」节） */
+    const remoteSessions = new Map() /* origin -> { origin, url, label, bridge, lease, pane, web, busy, err, unsubscribe, lastPingMs } */
+    let activeOrigin = null /* 当前前景会话的 origin（null = 已切回本机） */
+    const pendingOrigins = new Set() /* 防并发重复 acquire 同一 origin */
+    let remoteDeckSeq = 0 /* 全清代次：acquire 异步期间若 closeAllRemotes 则让位 */
     let backdropEl = null /* 面板模态背板：内嵌层之上、面板之下 */
+
+    const isRemoteVisible = () => remoteHost !== null && activeOrigin !== null && remoteHost.visible === true
 
     /* ---- i18n：沿用 settings 模块的尽力判定 ---- */
     const lang = () => {
@@ -241,11 +247,18 @@
         /* 桌面壳页面源是 dsh-app://app，与 http 回环源永不相等（原比较
            失真）；内置行在这里语义是「回家」：内嵌中点击 = 关层返回。 */
         if (desktopBridge() !== null) {
-          setBadge(itemEl, 'here', remote !== null ? L('返回本机', 'return home') : L('当前', 'current'))
+          setBadge(itemEl, 'here', isRemoteVisible() ? L('返回本机', 'return home') : L('当前', 'current'))
           return
         }
         if (target !== null && target.origin === location.origin) {
           setBadge(itemEl, 'here', L('当前', 'current'))
+          return
+        }
+      }
+      if (desktopBridge() !== null) {
+        const origin = parseHttpUrl(server.url)?.origin
+        if (origin !== undefined && remoteSessions.has(origin)) {
+          setBadge(itemEl, 'ok', L('● 已连接', '● connected'))
           return
         }
       }
@@ -312,7 +325,7 @@
     /* 面板开在内嵌层之上时补一块模态背板：webview 会吃掉页面点击，
        没有背板，点远程内容无法触发「面板外点击关闭」。 */
     const syncPanelBackdrop = () => {
-      const need = panelOpen && remote !== null
+      const need = panelOpen && isRemoteVisible()
       if (need && backdropEl === null) {
         backdropEl = document.createElement('div')
         backdropEl.className = 'dsh-ss-rbackdrop'
@@ -329,33 +342,21 @@
       }
     }
 
-    const showRemoteError = (state, detail) => {
-      state.busy.hidden = true
-      state.err.hidden = false
-      state.err.querySelector('.d').textContent = detail
+    const showRemoteError = (session, detail) => {
+      session.busy.hidden = true
+      session.err.hidden = false
+      session.err.querySelector('.d').textContent = detail
     }
 
-    const teardownRemote = () => {
-      remoteSeq++
-      const state = remote
-      remote = null
-      syncPanelBackdrop()
-      if (state === null) return
-      if (typeof state.unsubscribe === 'function') {
-        try { state.unsubscribe() } catch { /* 忽略 */ }
-      }
-      try { state.layer.remove() } catch { /* 忽略 */ }
-      if (buttonEl !== null) delete buttonEl.dataset.remote
-      if (state.lease !== undefined && state.lease !== null) {
-        state.bridge.release(state.lease).catch(() => { /* 释放失败不阻塞 */ })
-      }
+    const syncRemoteButtonBadge = () => {
+      if (buttonEl === null) return
+      if (remoteSessions.size > 0) buttonEl.dataset.remote = '1'
+      else delete buttonEl.dataset.remote
     }
-
-    const closeRemote = () => { teardownRemote() }
 
     /* ---- 回程胶囊拖拽：盖满全窗的 webview 上它是唯一的回家入口，
-       挡到远程页内容时按住拖走。位置（视口 px）记 localStorage——内嵌
-       层每次切换都整层重建（见 openRemote 头注），记忆让落位跨重建沿用。 ---- */
+       挡到远程页内容时按住拖走。位置（视口 px）记 localStorage，
+       记忆让落位跨重建沿用。 ---- */
 
     const readPillPos = () => {
       try {
@@ -392,9 +393,17 @@
       pill.style.transform = 'none'
     }
 
+    /** 展开 / 增减标签页后宽度改变：把显式落位的胶囊重新钳进视口，防止超出右边缘。 */
+    const reclampPill = (pill) => {
+      if (pill === null || !pill.isConnected) return
+      if (readPillPos() === null && pill.style.transform !== 'none') return
+      const rect = pill.getBoundingClientRect()
+      placePill(pill, { left: rect.left, top: rect.top })
+    }
+
     /** 胶囊可拖拽：pointer 捕获 + 4px 位移阈值区分「点按」与「拖动」——
         阈值内松手照常触发按钮 click；拖动后松手把那次 click 吞在捕获段，
-        不误触「返回本机」/ ❤ 面板。拖完落位写 localStorage。 */
+        不误触工具条按钮。拖完落位写 localStorage。 */
     const makePillDraggable = (pill) => {
       pill.style.touchAction = 'none' /* 触屏：拖动期间不给页面滚动手势 */
       pill.style.userSelect = 'none'
@@ -406,9 +415,8 @@
       let baseLeft = 0
       let baseTop = 0
       /* 点按路径保持原生：pointerdown 不抓捕获、不 preventDefault——
-         否则 Chromium 会把随后的 click 重定向到胶囊本身（go 按钮收不到，
-         「返回本机」拖过一次后就点不动）。捕获只在真正越过 4px 阈值、
-         确认是拖动后才启用，届时点按早已不成立。 */
+         否则 Chromium 会把随后的 click 重定向到胶囊本身（内部按钮收不到）。
+         捕获只在真正越过 4px 阈值、确认是拖动后才启用，届时点按早已不成立。 */
       pill.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return
         active = true
@@ -448,8 +456,7 @@
       }
       pill.addEventListener('pointerup', endDrag)
       pill.addEventListener('pointercancel', endDrag)
-      /* 拖完松手的那次 click 吞在捕获段（不误触「返回本机」/ ❤ 面板）；
-         下次 pointerdown 也会复位标志，双保险不卡死。 */
+      /* 拖完松手的那次 click 吞在捕获段；下次 pointerdown 也会复位标志，双保险不卡死。 */
       pill.addEventListener('click', (event) => {
         if (!suppressClick) return
         suppressClick = false
@@ -465,33 +472,348 @@
       window.addEventListener('resize', onResize)
     }
 
-    const openRemote = async (bridge, url, label) => {
-      /* 同一目标重选 = 无操作：保留远程页的内存态（滚动 / 草稿 / 折叠）。 */
-      if (remote !== null && remote.url === url) return
-      /* 每次切换整层重建：workspace 键固定 → 分区与 cookie 在本进程内
-         复用；整层重建也避免与上一次 loadURL 的完成回调竞态。 */
-      teardownRemote()
-      const seq = remoteSeq
-      let reservation
-      try {
-        reservation = await bridge.acquire(REMOTE_WORKSPACE)
-      } catch (error) {
-        if (seq === remoteSeq) toast(L('申请内嵌浏览器租约失败：', 'Failed to acquire embedded-browser lease: ') + String(error?.message ?? error))
+    /* ---- 延迟与信号等级：外层页面直接 HEAD 当前激活远程源（no-cors 只量往返不读内容）。
+       约每 5s 一轮；分级：≤60ms 4格绿 / ≤120ms 3格绿 / ≤250ms 2格黄 / >250ms 1格红 / 失败 0格红✕。 ---- */
+
+    const pingMeta = (ms) => {
+      if (ms < 0) return { lvl: 0, cls: 'bad', text: '✕' }
+      if (ms <= 60) return { lvl: 4, cls: 'ok', text: String(ms) + 'ms' }
+      if (ms <= 120) return { lvl: 3, cls: 'ok', text: String(ms) + 'ms' }
+      if (ms <= 250) return { lvl: 2, cls: 'mid', text: String(ms) + 'ms' }
+      return { lvl: 1, cls: 'bad', text: String(ms) + 'ms' }
+    }
+
+    const renderPing = (session) => {
+      if (remoteHost === null) return
+      const chip = remoteHost.pingEl
+      if (session === undefined || session === null || session.lastPingMs === null || session.lastPingMs === undefined) {
+        chip.hidden = true
         return
       }
-      if (seq !== remoteSeq) {
-        /* await 期间又有一次切换 / 关闭：这次让位，租约立即归还。 */
-        bridge.release(reservation.lease).catch(() => { /* 忽略 */ })
+      const { lvl, cls, text } = pingMeta(session.lastPingMs)
+      const host = parseHttpUrl(session.url)?.host ?? session.origin
+      chip.hidden = false
+      chip.dataset.lvl = String(lvl)
+      chip.className = 'ping ' + cls
+      chip.querySelector('.ms').textContent = text
+      chip.title = lvl === 0
+        ? L('连不上 ' + host + '（信号 0/4）', 'Cannot reach ' + host + ' (signal 0/4)')
+        : L('到 ' + host + ' 延迟 ' + text + ' · 信号 ' + String(lvl) + '/4（约每 5 秒重测）',
+          'Latency to ' + host + ': ' + text + ' · signal ' + String(lvl) + '/4 (every ~5s)')
+    }
+
+    const syncActivePing = () => {
+      if (remoteHost === null) return
+      if (typeof remoteHost.stopPing === 'function') {
+        try { remoteHost.stopPing() } catch { /* 忽略 */ }
+        remoteHost.stopPing = null
+      }
+      if (!isRemoteVisible()) return
+      const session = remoteSessions.get(activeOrigin)
+      if (session === undefined) return
+      renderPing(session)
+      const target = parseHttpUrl(session.url)
+      if (target === null) return
+      const origin = target.origin
+      let alive = true
+      let timer = null
+      let activeCtl = null
+      remoteHost.stopPing = () => {
+        alive = false
+        if (timer !== null) { clearTimeout(timer); timer = null }
+        if (activeCtl !== null) { try { activeCtl.abort() } catch { /* 忽略 */ }; activeCtl = null }
+      }
+      const round = async () => {
+        if (!alive || !isRemoteVisible() || activeOrigin !== session.origin) return
+        const ctl = new AbortController()
+        activeCtl = ctl
+        const kill = setTimeout(() => { ctl.abort() }, 4000)
+        const t0 = performance.now()
+        try {
+          await fetch(origin + '/', { method: 'HEAD', mode: 'no-cors', cache: 'no-store', signal: ctl.signal })
+          if (alive) {
+            session.lastPingMs = Math.round(performance.now() - t0)
+            if (isRemoteVisible() && activeOrigin === session.origin) renderPing(session)
+          }
+        } catch {
+          if (alive) {
+            session.lastPingMs = -1
+            if (isRemoteVisible() && activeOrigin === session.origin) renderPing(session)
+          }
+        }
+        clearTimeout(kill)
+        if (activeCtl === ctl) activeCtl = null
+        if (alive && isRemoteVisible() && activeOrigin === session.origin) {
+          timer = setTimeout(round, 5000)
+        }
+      }
+      void round()
+    }
+
+    const hideRemoteHost = () => {
+      if (remoteHost === null) return
+      if (typeof remoteHost.closeQmenu === 'function') {
+        try { remoteHost.closeQmenu() } catch { /* 忽略 */ }
+      }
+      if (typeof remoteHost.stopPing === 'function') {
+        try { remoteHost.stopPing() } catch { /* 忽略 */ }
+        remoteHost.stopPing = null
+      }
+      activeOrigin = null
+      remoteHost.visible = false
+      remoteHost.layer.style.visibility = 'hidden'
+      remoteHost.layer.style.pointerEvents = 'none'
+      syncRemoteButtonBadge()
+      syncPanelBackdrop()
+    }
+
+    const destroyRemoteHost = () => {
+      const host = remoteHost
+      remoteHost = null
+      activeOrigin = null
+      if (host !== null) {
+        if (typeof host.closeQmenu === 'function') {
+          try { host.closeQmenu() } catch { /* 忽略 */ }
+        }
+        if (typeof host.stopPing === 'function') {
+          try { host.stopPing() } catch { /* 忽略 */ }
+        }
+        try { host.layer.remove() } catch { /* 忽略 */ }
+      }
+      syncRemoteButtonBadge()
+      syncPanelBackdrop()
+    }
+
+    const renderRemoteTabs = () => {
+      if (remoteHost === null) return
+      const { tabsEl, pill } = remoteHost
+      tabsEl.replaceChildren()
+      const single = remoteSessions.size === 1
+      for (const s of remoteSessions.values()) {
+        const tab = document.createElement('div')
+        tab.className = 'tab'
+        if (s.origin === activeOrigin) tab.dataset.active = '1'
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'tabbtn'
+        btn.textContent = single ? '❤ ' + s.label : s.label
+        btn.title = s.origin + (s.origin === activeOrigin ? '' : L(' · 点击切换', ' · click to switch'))
+        btn.addEventListener('click', () => { activateSession(s.origin) })
+        const closeBtn = document.createElement('button')
+        closeBtn.type = 'button'
+        closeBtn.className = 'tabx'
+        closeBtn.textContent = '×'
+        closeBtn.title = L('断开 ' + s.label, 'Disconnect ' + s.label)
+        closeBtn.addEventListener('click', (event) => {
+          event.stopPropagation()
+          closeSession(s.origin)
+        })
+        tab.append(btn, closeBtn)
+        tabsEl.appendChild(tab)
+      }
+      reclampPill(pill)
+    }
+
+    const activateSession = (origin) => {
+      const session = remoteSessions.get(origin)
+      if (session === undefined || remoteHost === null) return
+      if (typeof remoteHost.closeQmenu === 'function') {
+        try { remoteHost.closeQmenu() } catch { /* 忽略 */ }
+      }
+      activeOrigin = origin
+      remoteHost.visible = true
+      remoteHost.layer.style.visibility = 'visible'
+      remoteHost.layer.style.pointerEvents = 'auto'
+      for (const s of remoteSessions.values()) {
+        const on = s.origin === origin
+        s.pane.style.visibility = on ? 'visible' : 'hidden'
+        s.pane.style.pointerEvents = on ? 'auto' : 'none'
+        s.pane.style.zIndex = on ? '1' : '0'
+      }
+      renderRemoteTabs()
+      syncRemoteButtonBadge()
+      syncPanelBackdrop()
+      syncActivePing()
+      try { session.web.focus() } catch { /* 忽略 */ }
+    }
+
+    const releaseSessionResources = (session) => {
+      if (typeof session.unsubscribe === 'function') {
+        try { session.unsubscribe() } catch { /* 忽略 */ }
+      }
+      try { session.pane.remove() } catch { /* 忽略 */ }
+      if (session.lease !== undefined && session.lease !== null) {
+        session.bridge.release(session.lease).catch(() => { /* 释放失败不阻塞 */ })
+      }
+    }
+
+    const closeSession = (origin) => {
+      const session = remoteSessions.get(origin)
+      if (session === undefined) return
+      remoteSessions.delete(origin)
+      releaseSessionResources(session)
+      if (remoteSessions.size === 0) {
+        destroyRemoteHost()
         return
       }
+      if (activeOrigin === origin) {
+        const next = Array.from(remoteSessions.keys()).pop()
+        if (next !== undefined) activateSession(next)
+      } else {
+        if (typeof remoteHost?.closeQmenu === 'function') {
+          try { remoteHost.closeQmenu() } catch { /* 忽略 */ }
+        }
+        renderRemoteTabs()
+        syncRemoteButtonBadge()
+      }
+    }
+
+    const closeAllRemotes = () => {
+      remoteDeckSeq++
+      pendingOrigins.clear()
+      for (const session of remoteSessions.values()) {
+        releaseSessionResources(session)
+      }
+      remoteSessions.clear()
+      destroyRemoteHost()
+    }
+
+    const closeRemote = () => { closeAllRemotes() }
+
+    /* ---- ⇄ 快切菜单：已连接保活切换 + 其他服务器新开，免回面板。webview 区域
+       的点击进不了宿主 DOM——垫一层 z:1 薄纱（veil）接住即关；Esc 同。 ---- */
+    const toggleQmenu = (anchor) => {
+      if (remoteHost === null) return
+      if (typeof remoteHost.closeQmenu === 'function') { remoteHost.closeQmenu(); return }
+      const host = remoteHost
+      const veil = document.createElement('div')
+      veil.className = 'dsh-ss-qveil'
+      const menu = document.createElement('div')
+      menu.className = 'dsh-ss-qmenu'
+      menu.setAttribute('role', 'menu')
+      const close = () => {
+        veil.remove(); menu.remove()
+        document.removeEventListener('keydown', onKey, true)
+        if (remoteHost === host && host.closeQmenu === close) host.closeQmenu = null
+      }
+      const onKey = (event) => { if (event.key === 'Escape') { event.stopPropagation(); close() } }
+      veil.addEventListener('click', close)
+      document.addEventListener('keydown', onKey, true)
+      host.closeQmenu = close
+
+      if (remoteSessions.size > 0) {
+        const liveHead = document.createElement('div')
+        liveHead.className = 'qhead'
+        liveHead.textContent = L('已连接（保活中）', 'Connected (live)')
+        menu.appendChild(liveHead)
+        for (const s of remoteSessions.values()) {
+          const wrap = document.createElement('div')
+          wrap.className = 'qrow-wrap'
+          const row = document.createElement('button')
+          row.type = 'button'
+          row.className = 'qrow'
+          if (s.origin === activeOrigin) row.dataset.active = '1'
+          const dot = document.createElement('span')
+          dot.className = 'dot'
+          dot.textContent = '●'
+          const lbl = document.createElement('span')
+          lbl.className = 'l'
+          lbl.textContent = s.label
+          const addr = document.createElement('span')
+          addr.className = 'a'
+          addr.textContent = parseHttpUrl(s.url)?.host ?? s.origin
+          row.append(dot, lbl, addr)
+          row.addEventListener('click', () => { close(); activateSession(s.origin) })
+          const qx = document.createElement('button')
+          qx.type = 'button'
+          qx.className = 'qx'
+          qx.textContent = '×'
+          qx.title = L('断开 ' + s.label, 'Disconnect ' + s.label)
+          qx.addEventListener('click', (event) => {
+            event.stopPropagation()
+            close()
+            closeSession(s.origin)
+          })
+          wrap.append(row, qx)
+          menu.appendChild(wrap)
+        }
+      }
+
+      const head = document.createElement('div')
+      head.className = 'qhead'
+      head.textContent = L('载入中…', 'Loading…')
+      menu.appendChild(head)
+
+      let anchorFoot = null
+      if (remoteSessions.size > 0) {
+        const closeAllBtn = document.createElement('button')
+        closeAllBtn.type = 'button'
+        closeAllBtn.className = 'qrow qfoot'
+        closeAllBtn.textContent = L('断开全部远程', 'Disconnect all remotes')
+        closeAllBtn.addEventListener('click', () => { close(); closeAllRemotes() })
+        menu.appendChild(closeAllBtn)
+        anchorFoot = closeAllBtn
+      }
+
+      const foot = document.createElement('button')
+      foot.type = 'button'
+      foot.className = 'qrow' + (anchorFoot === null ? ' qfoot' : '')
+      foot.textContent = L('❤ 打开服务器面板…', '❤ Open the server panel…')
+      foot.addEventListener('click', () => { close(); void open() })
+      menu.appendChild(foot)
+      if (anchorFoot === null) anchorFoot = foot
+
+      const place = () => {
+        const pr = anchor.getBoundingClientRect()
+        const mr = menu.getBoundingClientRect()
+        const left = Math.min(Math.max(4, Math.round(pr.right - mr.width)), Math.max(4, window.innerWidth - mr.width - 4))
+        const fitsBelow = pr.bottom + 6 + mr.height <= window.innerHeight - 4
+        const top = fitsBelow
+          ? Math.max(4, Math.round(pr.bottom) + 6)
+          : Math.max(4, Math.round(pr.top) - mr.height - 6)
+        menu.style.top = top + 'px'
+        menu.style.left = left + 'px'
+      }
+      host.layer.append(veil, menu)
+      place()
+      void (async () => {
+        let list = currentList
+        if (list === null) {
+          try { list = await fetchJson('/titlebar-tools/server-switcher') } catch { list = null }
+        }
+        if (host.closeQmenu !== close) return
+        if (list !== null && currentList === null) currentList = list
+        const others = (list?.servers ?? []).filter((s) => {
+          const o = parseHttpUrl(s.url)?.origin ?? ''
+          return o !== '' && !remoteSessions.has(o)
+        })
+        head.textContent = others.length > 0
+          ? L('打开其他服务器', 'Connect another server')
+          : L('没有其他未连接的服务器', 'No other disconnected servers')
+        for (const server of others) {
+          const row = document.createElement('button')
+          row.type = 'button'
+          row.className = 'qrow'
+          const lbl = document.createElement('span')
+          lbl.className = 'l'
+          lbl.textContent = server.label
+          const addr = document.createElement('span')
+          addr.className = 'a'
+          addr.textContent = parseHttpUrl(server.url)?.host ?? server.url
+          row.append(lbl, addr)
+          row.addEventListener('click', () => { close(); void navigateTo(server.id, server.label) })
+          menu.insertBefore(row, anchorFoot)
+        }
+        place()
+      })()
+    }
+
+    const ensureRemoteHost = () => {
+      if (remoteHost !== null) return remoteHost
       const layer = document.createElement('div')
       layer.className = 'dsh-ss-remote'
-      /* 关键布局全部内联：不依赖 styles chunk——webview 是替换元素，
-         没有尺寸规则时只会渲染成 ~300×150 的小盒子（裸奔「迷你浏览器」），
-         样式层只负责主题（配色 / 圆角 / 阴影）。
-         层：100vw/100vh 视口单位显式尺寸（不依赖 inset 简写与父级链）；
-         webview：官方侧栏浏览器同款 Flex 配方（flex:1 + min-height:0，
-         在 flex 列里吃满剩余高度），不用绝对定位百分比。 */
+      /* 关键布局全部内联：不依赖 styles chunk——层 100vw/100vh 视口显式尺寸，
+         deck 吃满剩余高度，每个会话的 pane 在 deck 内绝对叠放。 */
       layer.style.position = 'fixed'
       layer.style.top = '0'
       layer.style.left = '0'
@@ -501,6 +823,142 @@
       layer.style.background = 'var(--dsw-alias-bg-base, #fff)'
       layer.style.display = 'flex'
       layer.style.flexDirection = 'column'
+      layer.style.visibility = 'hidden'
+      layer.style.pointerEvents = 'none'
+
+      const deck = document.createElement('div')
+      deck.className = 'dsh-ss-deck'
+      deck.style.position = 'relative'
+      deck.style.flex = '1 1 auto'
+      deck.style.minWidth = '0'
+      deck.style.minHeight = '0'
+      deck.style.width = '100%'
+      deck.style.height = '100%'
+
+      /* 顶部 10px 拖拽条：webview 盖满全窗口后外层页面不再有拖拽区，补一条透明 drag 条。 */
+      const drag = document.createElement('div')
+      drag.className = 'drag'
+      drag.style.position = 'absolute'
+      drag.style.top = '0'
+      drag.style.left = '0'
+      drag.style.right = '0'
+      drag.style.height = '10px'
+      drag.style.zIndex = '1'
+      drag.style.setProperty('-webkit-app-region', 'drag')
+
+      /* 共享悬浮工具条：抓手 + 信号延迟 + 多会话标签 + 返回本机 + 快切 + 收起。 */
+      const pill = document.createElement('div')
+      pill.className = 'dsh-ss-rpill'
+      pill.setAttribute('role', 'status')
+      pill.style.position = 'absolute'
+      pill.style.top = '7px'
+      pill.style.left = '50%'
+      pill.style.transform = 'translateX(-50%)'
+      pill.style.zIndex = '2'
+
+      const grip = document.createElement('span')
+      grip.className = 'grip'
+      grip.textContent = '⠿'
+      grip.title = L('按住胶囊可拖动换位', 'Hold and drag to reposition')
+
+      const pingEl = document.createElement('span')
+      pingEl.className = 'ping'
+      pingEl.hidden = true
+      pingEl.setAttribute('aria-hidden', 'true')
+      pingEl.dataset.lvl = '0'
+      pingEl.innerHTML = '<span class="sig"><i></i><i></i><i></i><i></i></span><span class="ms"></span>'
+
+      const tabsEl = document.createElement('div')
+      tabsEl.className = 'tabs'
+
+      const goBtn = document.createElement('button')
+      goBtn.type = 'button'
+      goBtn.className = 'go'
+      goBtn.textContent = L('返回本机', 'Local')
+      goBtn.title = L('返回本机界面（已打开的远程连接在后台保持存活）',
+        'Return to local view (remote sessions stay alive in background)')
+
+      const swapBtn = document.createElement('button')
+      swapBtn.type = 'button'
+      swapBtn.className = 'swap'
+      swapBtn.innerHTML = SWAP_SVG
+      swapBtn.title = L('快速切换 / 管理连接', 'Quick-switch / manage connections')
+
+      const foldBtn = document.createElement('button')
+      foldBtn.type = 'button'
+      foldBtn.className = 'fold'
+      foldBtn.textContent = '«'
+      foldBtn.title = L('收起工具条（不返回本机，远程页继续在跑）', 'Collapse the toolbar (stays connected)')
+
+      pill.append(grip, pingEl, tabsEl, goBtn, swapBtn, foldBtn)
+      layer.append(deck, drag, pill)
+      document.body.appendChild(layer)
+
+      makePillDraggable(pill)
+      placePill(pill, readPillPos())
+
+      const host = {
+        layer, deck, pill, pingEl, tabsEl, goBtn, swapBtn, foldBtn,
+        visible: false, closeQmenu: null, stopPing: null,
+      }
+      remoteHost = host
+
+      goBtn.addEventListener('click', hideRemoteHost)
+      swapBtn.addEventListener('click', () => { toggleQmenu(swapBtn) })
+      foldBtn.addEventListener('click', () => {
+        if (typeof host.closeQmenu === 'function') {
+          try { host.closeQmenu() } catch { /* 忽略 */ }
+        }
+        const collapsed = pill.toggleAttribute('data-collapsed')
+        foldBtn.textContent = collapsed ? '»' : '«'
+        foldBtn.title = collapsed
+          ? L('展开工具条', 'Expand the toolbar')
+          : L('收起工具条（不返回本机，远程页继续在跑）', 'Collapse the toolbar (stays connected)')
+        reclampPill(pill)
+      })
+      return host
+    }
+
+    const openRemote = async (bridge, url, label) => {
+      const origin = parseHttpUrl(url)?.origin ?? url
+      /* 已打开的远程会话：直接切到前景，保留其内存态（滚动 / 草稿 / 折叠）。 */
+      if (remoteSessions.has(origin)) {
+        activateSession(origin)
+        return
+      }
+      if (pendingOrigins.has(origin)) return
+      pendingOrigins.add(origin)
+      const seq = remoteDeckSeq
+      let reservation
+      try {
+        reservation = await bridge.acquire(REMOTE_WORKSPACE)
+      } catch (error) {
+        if (seq === remoteDeckSeq) toast(L('申请内嵌浏览器租约失败：', 'Failed to acquire embedded-browser lease: ') + String(error?.message ?? error))
+        return
+      } finally {
+        pendingOrigins.delete(origin)
+      }
+      if (seq !== remoteDeckSeq || remoteSessions.has(origin)) {
+        /* await 期间已全清或同源已被打开：租约立即归还。 */
+        bridge.release(reservation.lease).catch(() => { /* 忽略 */ })
+        if (remoteSessions.has(origin)) activateSession(origin)
+        return
+      }
+
+      const host = ensureRemoteHost()
+      const pane = document.createElement('div')
+      pane.className = 'dsh-ss-pane'
+      pane.style.position = 'absolute'
+      pane.style.top = '0'
+      pane.style.left = '0'
+      pane.style.right = '0'
+      pane.style.bottom = '0'
+      pane.style.display = 'flex'
+      pane.style.flexDirection = 'column'
+      pane.style.visibility = 'hidden'
+      pane.style.pointerEvents = 'none'
+      pane.style.zIndex = '0'
+
       const web = document.createElement('webview')
       web.setAttribute('name', reservation.lease)
       web.setAttribute('partition', reservation.partition)
@@ -516,16 +974,7 @@
       web.style.height = '100%'
       web.style.border = '0'
       web.style.setProperty('-webkit-app-region', 'no-drag')
-      /* 顶部 10px 拖拽条：webview 盖满全窗口后外层页面不再有拖拽区，补一
-         条透明 drag 条（远程页自建 40px 顶带的控件垂直居中，不受影响）。 */
-      const drag = document.createElement('div')
-      drag.className = 'drag'
-      drag.style.position = 'absolute'
-      drag.style.top = '0'
-      drag.style.left = '0'
-      drag.style.right = '0'
-      drag.style.height = '10px'
-      drag.style.setProperty('-webkit-app-region', 'drag')
+
       const busy = document.createElement('div')
       busy.className = 'busy'
       busy.style.position = 'absolute'
@@ -535,6 +984,7 @@
       const busyText = document.createElement('span')
       busyText.textContent = L('连接 ' + label + ' …', 'Connecting to ' + label + '…')
       busy.appendChild(busyText)
+
       const err = document.createElement('div')
       err.className = 'err'
       err.hidden = true
@@ -550,38 +1000,18 @@
       const giveUp = document.createElement('button')
       giveUp.type = 'button'
       giveUp.className = 'ghost'
-      giveUp.textContent = L('返回本机', 'Back to this instance')
+      giveUp.textContent = L('关闭此连接', 'Close connection')
       err.querySelector('.row').append(retry, giveUp)
-      /* 回程胶囊：内嵌层内常驻——盖满全窗后它是唯一的回家入口。 */
-      const pill = document.createElement('div')
-      pill.className = 'dsh-ss-rpill'
-      pill.setAttribute('role', 'status')
-      pill.style.position = 'absolute'
-      pill.style.top = '7px'
-      pill.style.left = '50%'
-      pill.style.transform = 'translateX(-50%)'
-      pill.style.zIndex = '2'
-      const go = document.createElement('button')
-      go.type = 'button'
-      go.className = 'go'
-      go.textContent = L('❤ ' + label + ' · 返回本机', '❤ ' + label + ' · back to this instance')
-      go.title = L('关闭内嵌视图回到本机实例（本机页面全程存活，无需重新认证）；按住胶囊可拖动换位',
-        'Close the embedded view; the local page never left. Hold and drag to move the pill')
-      const swap = document.createElement('button')
-      swap.type = 'button'
-      swap.className = 'swap'
-      swap.innerHTML = HEART_SVG
-      swap.title = L('打开服务器面板（再切别处）', 'Open the server panel (switch again)')
-      pill.append(go, swap)
-      layer.append(web, drag, busy, err, pill)
-      document.body.appendChild(layer)
-      /* 胶囊可拖拽 + 位置记忆：默认顶部居中，拖过一次后沿用记忆位
-         （层已入文档才有尺寸可量，落位放 appendChild 之后）。 */
-      makePillDraggable(pill)
-      placePill(pill, readPillPos())
-      const state = { bridge, lease: reservation.lease, layer, web, busy, err, url, label }
-      remote = state
-      if (buttonEl !== null) buttonEl.dataset.remote = '1'
+
+      pane.append(web, busy, err)
+      host.deck.appendChild(pane)
+
+      const session = {
+        origin, url, label, bridge, lease: reservation.lease,
+        pane, web, busy, err, unsubscribe: null, lastPingMs: null,
+      }
+      remoteSessions.set(origin, session)
+
       const unsubscribe = typeof bridge.onOpenRequested === 'function'
         ? bridge.onOpenRequested(reservation.lease, (target) => {
           /* 远程页 window.open：主进程 allowedNavigation 已限定 http/https、
@@ -589,56 +1019,60 @@
           try { window.open(target, '_blank', 'noopener') } catch { /* 忽略 */ }
         })
         : undefined
-      if (typeof unsubscribe === 'function') state.unsubscribe = unsubscribe
-      go.addEventListener('click', closeRemote)
-      swap.addEventListener('click', () => { void open() })
-      retry.addEventListener('click', () => { void openRemote(bridge, url, label) })
-      giveUp.addEventListener('click', closeRemote)
+      if (typeof unsubscribe === 'function') session.unsubscribe = unsubscribe
+
+      retry.addEventListener('click', () => {
+        closeSession(origin)
+        void openRemote(bridge, url, label)
+      })
+      giveUp.addEventListener('click', () => { closeSession(origin) })
+
       web.addEventListener('dom-ready', () => {
-        if (remote !== state) return
-        /* dom-ready 每个文档都发（引导页 → 目标页 → 目标页内的整页导航）：
-           只在租约引导页（about:blank#lease）上装载一次——否则目标页加载完
-           会再次 loadURL，无限重载（官方 loadPending 门禁同款约束）。 */
+        if (remoteSessions.get(origin) !== session) return
+        /* dom-ready 每个文档都发：只在租约引导页（about:blank#lease）上装载一次，防无限重载。 */
         if (!web.getURL().startsWith('about:blank#')) return
-        /* 引导页不入历史：清掉，后退不会回空白页。 */
         try { web.clearHistory() } catch { /* 忽略 */ }
         web.loadURL(url).catch((error) => {
-          if (remote !== state) return
-          showRemoteError(state, String(error?.message ?? error))
+          if (remoteSessions.get(origin) !== session) return
+          showRemoteError(session, String(error?.message ?? error))
         })
       })
       web.addEventListener('did-navigate', () => {
-        if (remote !== state) return
-        /* 引导页提交不算加载完成：busy 留到目标页真正落地。 */
+        if (remoteSessions.get(origin) !== session) return
         const current = web.getURL()
         if (current.startsWith('about:blank#')) return
-        state.busy.hidden = true
-        state.err.hidden = true
-        /* 远程实例若也装本插件，其内部再切换会让 guest 整页跳去第三个
-           实例——胶囊标签跟随 guest 实际地址，避免误导。 */
+        session.busy.hidden = true
+        session.err.hidden = true
+        /* 远程实例内部再跳走时同步标签，避免误导。 */
         const now = parseHttpUrl(current)
         const want = parseHttpUrl(url)
         if (now !== null && want !== null && now.origin !== want.origin) {
-          go.textContent = L('❤ ' + now.host + ' · 返回本机', '❤ ' + now.host + ' · back to this instance')
+          session.label = now.host
           web.setAttribute('aria-label', now.host)
+          renderRemoteTabs()
         }
-        try { web.focus() } catch { /* 忽略 */ }
+        if (isRemoteVisible() && activeOrigin === origin) {
+          try { web.focus() } catch { /* 忽略 */ }
+        }
       })
       web.addEventListener('did-navigate-in-page', (event) => {
-        if (remote !== state || event.isMainFrame === false) return
-        state.busy.hidden = true
+        if (remoteSessions.get(origin) !== session || event.isMainFrame === false) return
+        session.busy.hidden = true
       })
       web.addEventListener('did-fail-load', (event) => {
-        if (remote !== state || event.isMainFrame === false || event.errorCode === -3) return
-        showRemoteError(state, String(event.errorDescription ?? '') + ' (' + String(event.errorCode) + ')')
+        if (remoteSessions.get(origin) !== session || event.isMainFrame === false || event.errorCode === -3) return
+        showRemoteError(session, String(event.errorDescription ?? '') + ' (' + String(event.errorCode) + ')')
       })
       for (const name of ['render-process-gone', 'destroyed']) {
         web.addEventListener(name, () => {
-          if (remote !== state) return
-          teardownRemote()
-          toast(L('内嵌视图已断开', 'The embedded view was closed'))
+          if (remoteSessions.get(origin) !== session) return
+          const lostLabel = session.label
+          closeSession(origin)
+          toast(L('内嵌视图已断开：', 'The embedded view was closed: ') + lostLabel)
         })
       }
+
+      activateSession(origin)
     }
 
     const navigateTo = async (id, label) => {
@@ -731,10 +1165,9 @@
       if (server.builtin === true) {
         const target = parseHttpUrl(server.url)
         if (desktopBridge() !== null) {
-          /* 桌面壳：「本机」行语义 = 回家——内嵌中点击关层返回本机，
-             否则提示已在本机（页面源 dsh-app://app 与 http 源永不相等，
-             原先的 origin 比较在这里全部失真）。 */
-          if (remote !== null) { closeRemote(); closeHost(); return }
+          /* 桌面壳：「本机」行语义 = 回家——内嵌中点击切回本机（远程会话后台保活），
+             否则提示已在本机。 */
+          if (isRemoteVisible()) { hideRemoteHost(); closeHost(); return }
           toast(L('已在本机（当前实例）', 'Already on this instance'))
           return
         }
@@ -747,6 +1180,14 @@
         if (target !== null && isLoopbackHost(target.hostname) && !isLoopbackHost(location.hostname)) {
           toast(L('「本机」是回环地址，从当前设备（' + location.host + '）不可达——请直接用当前地址访问',
             'The local entry is a loopback address, unreachable from ' + location.host))
+          return
+        }
+      }
+      if (desktopBridge() !== null) {
+        const origin = parseHttpUrl(server.url)?.origin
+        if (origin !== undefined && remoteSessions.has(origin)) {
+          closeHost()
+          activateSession(origin)
           return
         }
       }
