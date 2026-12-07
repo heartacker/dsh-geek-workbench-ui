@@ -7,7 +7,8 @@
        - 桌面壳（Electron）：整页导航被主进程 will-navigate 守卫拦截并外抛
          系统浏览器——改走官方「侧栏浏览器」同款 webview 租约同窗内嵌
          （dshDesktop.browser.acquire → <webview> → loadURL），
-         「返回本机」= 关层，外层本机页面全程存活（见「桌面壳内嵌」节）；
+         「返回本机」= 关层，外层本机页面全程存活（见「桌面壳内嵌」节），
+         回程胶囊可按住拖拽换位、位置记忆（见 makePillDraggable 节）；
        - 浏览器 / PWA：功能不提供（桌面壳专属）——整页导航在浏览器里只是
          普通跳页，撑不起「同一窗口换心」的承诺；navigateTo 的
          location.assign 分支仅作无桥环境兜底保留；hash 回程（dsh-back）
@@ -38,6 +39,7 @@
     let embedded = false /* 嵌入连接中心：面板挂进宿主容器，开合交给宿主管 */
     let mountEl = null
     let onShow = null
+    let onHide = null
     let onDocPointerDown = null
     let onDocKeyDown = null
     let editingId = null
@@ -305,6 +307,7 @@
     }
 
     const REMOTE_WORKSPACE = 'dsh-geek-workbench-ui/server-switcher'
+    const PILL_POS_KEY = 'dsh-ss-rpill-pos' /* 回程胶囊拖拽落位（视口 px） */
 
     /* 面板开在内嵌层之上时补一块模态背板：webview 会吃掉页面点击，
        没有背板，点远程内容无法触发「面板外点击关闭」。 */
@@ -349,6 +352,112 @@
     }
 
     const closeRemote = () => { teardownRemote() }
+
+    /* ---- 回程胶囊拖拽：盖满全窗的 webview 上它是唯一的回家入口，
+       挡到远程页内容时按住拖走。位置（视口 px）记 localStorage——内嵌
+       层每次切换都整层重建（见 openRemote 头注），记忆让落位跨重建沿用。 ---- */
+
+    const readPillPos = () => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(PILL_POS_KEY) ?? '')
+        if (typeof parsed?.left !== 'number' || typeof parsed?.top !== 'number') return null
+        return { left: parsed.left, top: parsed.top }
+      } catch { /* 隐私模式等读不到：回默认位 */ }
+      return null
+    }
+
+    const writePillPos = (pos) => {
+      try { localStorage.setItem(PILL_POS_KEY, JSON.stringify(pos)) } catch { /* 忽略 */ }
+    }
+
+    /** 钳制：整颗胶囊留在视口内，四边各留 4px。 */
+    const clampPillPos = (left, top, width, height) => ({
+      left: Math.min(Math.max(left, 4), Math.max(4, window.innerWidth - width - 4)),
+      top: Math.min(Math.max(top, 4), Math.max(4, window.innerHeight - height - 4)),
+    })
+
+    /** 落位：null = 默认顶部居中；有坐标则显式 left/top 并摘掉居中
+        transform（层 fixed 全屏，胶囊 absolute 于层内 = 视口坐标，直接可用）。 */
+    const placePill = (pill, pos) => {
+      if (pos === null) {
+        pill.style.left = '50%'
+        pill.style.top = '7px'
+        pill.style.transform = 'translateX(-50%)'
+        return
+      }
+      const rect = pill.getBoundingClientRect()
+      const fixed = clampPillPos(pos.left, pos.top, rect.width, rect.height)
+      pill.style.left = Math.round(fixed.left) + 'px'
+      pill.style.top = Math.round(fixed.top) + 'px'
+      pill.style.transform = 'none'
+    }
+
+    /** 胶囊可拖拽：pointer 捕获 + 4px 位移阈值区分「点按」与「拖动」——
+        阈值内松手照常触发按钮 click；拖动后松手把那次 click 吞在捕获段，
+        不误触「返回本机」/ ❤ 面板。拖完落位写 localStorage。 */
+    const makePillDraggable = (pill) => {
+      pill.style.touchAction = 'none' /* 触屏：拖动期间不给页面滚动手势 */
+      pill.style.userSelect = 'none'
+      let active = false
+      let moved = false
+      let suppressClick = false
+      let startX = 0
+      let startY = 0
+      let baseLeft = 0
+      let baseTop = 0
+      pill.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return
+        active = true
+        moved = false
+        suppressClick = false
+        startX = event.clientX
+        startY = event.clientY
+        /* 起步基准 = 当前视觉位置（默认态带 translateX(-50%) 也成立）。 */
+        const rect = pill.getBoundingClientRect()
+        baseLeft = rect.left
+        baseTop = rect.top
+        try { pill.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
+        event.preventDefault() /* 阻选中 / 聚焦；click 不受影响 */
+      })
+      pill.addEventListener('pointermove', (event) => {
+        if (!active) return
+        const dx = event.clientX - startX
+        const dy = event.clientY - startY
+        if (!moved) {
+          if (dx * dx + dy * dy < 16) return /* 4px 内仍当点按 */
+          moved = true
+          pill.style.transform = 'none' /* 首次越阈：摘居中，换显式坐标拖 */
+        }
+        const rect = pill.getBoundingClientRect()
+        const fixed = clampPillPos(baseLeft + dx, baseTop + dy, rect.width, rect.height)
+        pill.style.left = Math.round(fixed.left) + 'px'
+        pill.style.top = Math.round(fixed.top) + 'px'
+      })
+      const endDrag = (event) => {
+        if (!active) return
+        active = false
+        try { pill.releasePointerCapture(event.pointerId) } catch { /* 指针已释放 */ }
+        if (!moved) return
+        suppressClick = true
+        const rect = pill.getBoundingClientRect()
+        writePillPos({ left: rect.left, top: rect.top })
+      }
+      pill.addEventListener('pointerup', endDrag)
+      pill.addEventListener('pointercancel', endDrag)
+      pill.addEventListener('click', (event) => {
+        if (!suppressClick) return
+        suppressClick = false
+        event.stopImmediatePropagation()
+        event.preventDefault()
+      }, true)
+      /* 窗口缩放后把记忆位收回视口；胶囊随层销毁时自清理。 */
+      const onResize = () => {
+        if (!pill.isConnected) { window.removeEventListener('resize', onResize); return }
+        const pos = readPillPos()
+        if (pos !== null) placePill(pill, pos)
+      }
+      window.addEventListener('resize', onResize)
+    }
 
     const openRemote = async (bridge, url, label) => {
       /* 同一目标重选 = 无操作：保留远程页的内存态（滚动 / 草稿 / 折叠）。 */
@@ -450,8 +559,8 @@
       go.type = 'button'
       go.className = 'go'
       go.textContent = L('❤ ' + label + ' · 返回本机', '❤ ' + label + ' · back to this instance')
-      go.title = L('关闭内嵌视图回到本机实例（本机页面全程存活，无需重新认证）',
-        'Close the embedded view; the local page never left')
+      go.title = L('关闭内嵌视图回到本机实例（本机页面全程存活，无需重新认证）；按住胶囊可拖动换位',
+        'Close the embedded view; the local page never left. Hold and drag to move the pill')
       const swap = document.createElement('button')
       swap.type = 'button'
       swap.className = 'swap'
@@ -460,6 +569,10 @@
       pill.append(go, swap)
       layer.append(web, drag, busy, err, pill)
       document.body.appendChild(layer)
+      /* 胶囊可拖拽 + 位置记忆：默认顶部居中，拖过一次后沿用记忆位
+         （层已入文档才有尺寸可量，落位放 appendChild 之后）。 */
+      makePillDraggable(pill)
+      placePill(pill, readPillPos())
       const state = { bridge, lease: reservation.lease, layer, web, busy, err, url, label }
       remote = state
       if (buttonEl !== null) buttonEl.dataset.remote = '1'
@@ -531,7 +644,7 @@
       if (bridge !== null) {
         /* 桌面壳：整页导航被主进程守卫外抛给系统浏览器——改走官方 webview
            租约同窗内嵌；回程 = 关层（外层页面没动过），不走 hash 回家。 */
-        close()
+        closeHost()
         await openRemote(bridge, target.href, name)
         return
       }
@@ -615,7 +728,7 @@
           /* 桌面壳：「本机」行语义 = 回家——内嵌中点击关层返回本机，
              否则提示已在本机（页面源 dsh-app://app 与 http 源永不相等，
              原先的 origin 比较在这里全部失真）。 */
-          if (remote !== null) { closeRemote(); close(); return }
+          if (remote !== null) { closeRemote(); closeHost(); return }
           toast(L('已在本机（当前实例）', 'Already on this instance'))
           return
         }
@@ -1082,6 +1195,15 @@
       editingId = null
     }
 
+    /** 嵌入模式的整体关闭：服务器分区只是宿主连接中心的下半，模块
+        close() 只藏自己的面板——宿主的手机访问（二维码）分区仍开着，
+        且 z:1150 压在内嵌层（z:1145）之上。切走 / 「本机」行返回前请求
+        宿主把整个连接中心关掉；非嵌入模式退回自身 close()。 */
+    const closeHost = () => {
+      if (embedded && onHide !== null) { try { onHide() } catch { /* 忽略 */ } return }
+      close()
+    }
+
     /* ============ 装配 ============ */
 
     const syncEnabled = () => {
@@ -1135,6 +1257,7 @@
       buttonEl = opts?.button ?? null
       mountEl = opts?.mount ?? null
       onShow = typeof opts?.onShow === 'function' ? opts.onShow : null
+      onHide = typeof opts?.onHide === 'function' ? opts.onHide : null
       embedded = true
       if (panel !== null && mountEl !== null) {
         panel.classList.add('dsh-ss-embed')

@@ -333,6 +333,19 @@
             try { localStorage.setItem('dsh-ctb-tabs-wsgroup', tabsWsGroup ? '1' : '0') } catch { /* 忽略 */ }
             renderTabs()
           }
+          /* 隐藏已读区（显示层开关，默认关）：开 = 条子只留运行区与未读区
+             （固定照常列首；当前会话落在已读区时保底单显，绝不跟丢）；
+             已读会话不消失——⋯ 下拉与 Ctrl+Tab 快速切换器仍全量可切，
+             三区队列存储一律不动，关掉开关即还原。开关项在工作区下拉
+             左列底部（按工作区分组下方）。 */
+          let tabsHideRead = false
+          try { tabsHideRead = localStorage.getItem('dsh-ctb-tabs-hideread') === '1' } catch { /* 忽略 */ }
+          const setTabsHideRead = (on) => {
+            tabsHideRead = on === true
+            try { localStorage.setItem('dsh-ctb-tabs-hideread', tabsHideRead ? '1' : '0') } catch { /* 忽略 */ }
+            lastLayoutKey = '' /* 布局指纹不含本开关：强制重排一次 */
+            renderTabs()
+          }
           const wsRowKey = (row) => (row === null || row === undefined)
             ? null
             : String(row.id ?? row.path ?? row.title ?? '')
@@ -408,6 +421,25 @@
               renderWsMenu()
             })
             left.appendChild(grpBtn)
+            /* 隐藏已读 Tab：与按工作区分组同住左列底部（切换不关菜单）。 */
+            const hideBtn = document.createElement('button')
+            hideBtn.type = 'button'
+            hideBtn.className = 'item'
+            if (tabsHideRead) hideBtn.setAttribute('data-on', '')
+            const hideCheck = document.createElement('span')
+            hideCheck.className = 'check'
+            hideCheck.textContent = '✓'
+            const hideTxt = document.createElement('span')
+            hideTxt.className = 'txt'
+            hideTxt.textContent = '隐藏已读 Tab'
+            hideBtn.appendChild(hideCheck)
+            hideBtn.appendChild(hideTxt)
+            hideBtn.title = '条子只留运行中与未读会话（当前已读会话保底显示；⋯ 与 Ctrl+Tab 仍可切换全部）'
+            hideBtn.addEventListener('click', () => {
+              setTabsHideRead(!tabsHideRead)
+              renderWsMenu()
+            })
+            left.appendChild(hideBtn)
             wsMenu.appendChild(left)
             /* 右列：选中区的会话 */
             const right = document.createElement('div')
@@ -799,6 +831,9 @@
             button: connectButton,
             mount: connectPanel.querySelector('.cserver'),
             onShow: () => { openConnect() },
+            /* 模块请求整体关闭（切走远程 / 「本机」行返回）：只藏服务器
+               分区的话，二维码分区会浮在远程内嵌层上点不掉。 */
+            onHide: () => { closeConnect() },
           })
 
           /* ---- 会话 Tab 条：官方菜单右侧，切换运行中/跑完未看的会话 ----
@@ -1437,7 +1472,9 @@
                  所属区末尾（已显示的原地不动）；
                - 当前会话绝不被裁；当前是子代理 → 临时插在其父 tab 右侧；
                - 空间不足：运行+完成区统一缩字 5→1、按「完成区尾→运行区尾」
-                 省略；已读区仅在舒适字宽（≥2 字）时补位，从 ⋯ 端裁老。 */
+                 省略；已读区仅在舒适字宽（≥2 字）时补位，从 ⋯ 端裁老；
+               - 隐藏已读区（工作区下拉开关）：跳过已读区补位，当前已读
+                 会话经 baseB 保底单显；⋯ / 快速切换器不受影响。 */
             const zoneOf = (id) => {
               const a = aggregate(id)
               if (a.running || a.kidRunning || list.byId[id]?.blank === true) return 'running'
@@ -1620,7 +1657,9 @@
                 return zoneB.filter(id => shown.has(id))
               }
               let bShown = 0
-              if (labelLen > 1) {
+              /* 隐藏已读区：整段跳过补位——当前在已读区时 baseB 已保底单显，
+                 headReads(0) 同样含当前，lastShownIds 不误判「未显示」。 */
+              if (labelLen > 1 && !tabsHideRead) {
                 let lo = 0
                 let hi = zoneB.length
                 while (lo < hi) {
