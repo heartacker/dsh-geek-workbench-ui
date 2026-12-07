@@ -333,17 +333,35 @@
             try { localStorage.setItem('dsh-ctb-tabs-wsgroup', tabsWsGroup ? '1' : '0') } catch { /* 忽略 */ }
             renderTabs()
           }
-          /* 隐藏已读区（显示层开关，默认关）：开 = 条子只留运行区与未读区
-             （固定照常列首；当前会话落在已读区时保底单显，绝不跟丢）；
-             已读会话不消失——⋯ 下拉与 Ctrl+Tab 快速切换器仍全量可切，
-             三区队列存储一律不动，关掉开关即还原。开关项在工作区下拉
-             左列底部（按工作区分组下方）。 */
-          let tabsHideRead = false
-          try { tabsHideRead = localStorage.getItem('dsh-ctb-tabs-hideread') === '1' } catch { /* 忽略 */ }
-          const setTabsHideRead = (on) => {
-            tabsHideRead = on === true
-            try { localStorage.setItem('dsh-ctb-tabs-hideread', tabsHideRead ? '1' : '0') } catch { /* 忽略 */ }
-            lastLayoutKey = '' /* 布局指纹不含本开关：强制重排一次 */
+          /* 分区显示开关（显示层，默认全开）：关 = 对应区非固定成员不进
+             条子；固定标签恒显（「永不折叠」承诺优先），当前会话所在区被
+             关时经 baseR/baseU/baseB 保底单显（当前绝不裁）。隐藏的会话
+             不消失——⋯ 下拉与 Ctrl+Tab 快速切换器仍全量可切，三区队列
+             存储一律不动，开回来即还原。开关项在工作区下拉「设置」组。 */
+          let tabsShowRun = true
+          let tabsShowUnread = true
+          let tabsShowRead = true
+          try {
+            if (localStorage.getItem('dsh-ctb-tabs-showrun') === '0') tabsShowRun = false
+            if (localStorage.getItem('dsh-ctb-tabs-showunread') === '0') tabsShowUnread = false
+            if (localStorage.getItem('dsh-ctb-tabs-showread') === '0') tabsShowRead = false
+            /* 旧「隐藏已读」键一次性迁移为「显示已读的」（迁移后删旧键，避免重启反复覆盖新值）。 */
+            const legacyHideRead = localStorage.getItem('dsh-ctb-tabs-hideread')
+            if (legacyHideRead !== null) {
+              if (legacyHideRead === '1') tabsShowRead = false
+              localStorage.setItem('dsh-ctb-tabs-showread', tabsShowRead ? '1' : '0')
+              localStorage.removeItem('dsh-ctb-tabs-hideread')
+            }
+          } catch { /* 忽略 */ }
+          const setTabsZoneShow = (zone, on) => {
+            const want = on === true
+            if (zone === 'run') tabsShowRun = want
+            else if (zone === 'unread') tabsShowUnread = want
+            else tabsShowRead = want
+            try {
+              localStorage.setItem(zone === 'run' ? 'dsh-ctb-tabs-showrun' : zone === 'unread' ? 'dsh-ctb-tabs-showunread' : 'dsh-ctb-tabs-showread', want ? '1' : '0')
+            } catch { /* 忽略 */ }
+            lastLayoutKey = '' /* 布局指纹不含开关本身：强制重排一次 */
             renderTabs()
           }
           const wsRowKey = (row) => (row === null || row === undefined)
@@ -398,9 +416,12 @@
               })
               left.appendChild(item)
             }
-            /* 左列底部：按工作区分组开关（切换不关菜单，勾选态即时回显）。 */
+            /* 左列底部：标签条显示开关组（按工作区分组 / 隐藏已读 Tab，
+               切换不关菜单，勾选态即时回显）——分隔线带「设置」小节标签，
+               与顶部「工作区」标签对仗。 */
             const grpSep = document.createElement('div')
             grpSep.className = 'label'
+            grpSep.textContent = '设置'
             grpSep.style.cssText = 'margin-top:5px;border-top:0.5px solid var(--dsw-alias-border-l3);padding-top:7px;'
             left.appendChild(grpSep)
             const grpBtn = document.createElement('button')
@@ -421,25 +442,32 @@
               renderWsMenu()
             })
             left.appendChild(grpBtn)
-            /* 隐藏已读 Tab：与按工作区分组同住左列底部（切换不关菜单）。 */
-            const hideBtn = document.createElement('button')
-            hideBtn.type = 'button'
-            hideBtn.className = 'item'
-            if (tabsHideRead) hideBtn.setAttribute('data-on', '')
-            const hideCheck = document.createElement('span')
-            hideCheck.className = 'check'
-            hideCheck.textContent = '✓'
-            const hideTxt = document.createElement('span')
-            hideTxt.className = 'txt'
-            hideTxt.textContent = '隐藏已读 Tab'
-            hideBtn.appendChild(hideCheck)
-            hideBtn.appendChild(hideTxt)
-            hideBtn.title = '条子只留运行中与未读会话（当前已读会话保底显示；⋯ 与 Ctrl+Tab 仍可切换全部）'
-            hideBtn.addEventListener('click', () => {
-              setTabsHideRead(!tabsHideRead)
-              renderWsMenu()
-            })
-            left.appendChild(hideBtn)
+            /* 分区显示开关（设置组）：三区按条子顺序排列，切换不关菜单，勾选态即时回显。 */
+            const zoneRow = (text, isOn, title, onClick) => {
+              const btn = document.createElement('button')
+              btn.type = 'button'
+              btn.className = 'item'
+              if (isOn) btn.setAttribute('data-on', '')
+              const check = document.createElement('span')
+              check.className = 'check'
+              check.textContent = '✓'
+              const txt = document.createElement('span')
+              txt.className = 'txt'
+              txt.textContent = text
+              btn.append(check, txt)
+              btn.title = title
+              btn.addEventListener('click', onClick)
+              left.appendChild(btn)
+            }
+            zoneRow('显示正在运行的', tabsShowRun,
+              '运行区（运行中 / 子代理运行 / 空白新会话）进条子；固定标签与当前会话保底显示',
+              () => { setTabsZoneShow('run', !tabsShowRun); renderWsMenu() })
+            zoneRow('显示未读的', tabsShowUnread,
+              '完成区（跑完未读）进条子；当前会话保底显示',
+              () => { setTabsZoneShow('unread', !tabsShowUnread); renderWsMenu() })
+            zoneRow('显示已读的', tabsShowRead,
+              '已读区（完成已读）进条子；当前会话保底显示，⋯ 与 Ctrl+Tab 仍可切换全部',
+              () => { setTabsZoneShow('read', !tabsShowRead); renderWsMenu() })
             wsMenu.appendChild(left)
             /* 右列：选中区的会话 */
             const right = document.createElement('div')
@@ -758,10 +786,14 @@
               shareOpen.disabled = false
               shareCopy.disabled = false
               shareOpen.onclick = () => window.open(data.url, '_blank', 'noopener')
+              shareCopy.title = '复制含 token 的完整链接（token 在软件重启后失效）'
               shareCopy.onclick = async () => {
                 if (await copyShareUrl(data.url)) {
                   shareCopy.textContent = '已复制 ✓'
                   window.setTimeout(() => { shareCopy.textContent = '复制链接' }, 1500)
+                  /* 备注：链接里的 token 是进程级——软件重启即换新，旧链接
+                     打不开；二维码同源同限，届时重新复制 / 扫码即可。 */
+                  showToast('链接已复制——token 在软件重启后失效，届时请重新复制或扫码')
                 } else shareStatus.textContent = '复制失败——请改用手机扫码'
               }
             } catch (error) {
@@ -1473,8 +1505,9 @@
                - 当前会话绝不被裁；当前是子代理 → 临时插在其父 tab 右侧；
                - 空间不足：运行+完成区统一缩字 5→1、按「完成区尾→运行区尾」
                  省略；已读区仅在舒适字宽（≥2 字）时补位，从 ⋯ 端裁老；
-               - 隐藏已读区（工作区下拉开关）：跳过已读区补位，当前已读
-                 会话经 baseB 保底单显；⋯ / 快速切换器不受影响。 */
+               - 分区显示开关（工作区下拉「设置」组）：关 = 对应区非固定
+                 成员不进条子，当前所在区经 baseR/baseU/baseB 保底单显，
+                 固定恒显；⋯ / 快速切换器不受影响。 */
             const zoneOf = (id) => {
               const a = aggregate(id)
               if (a.running || a.kidRunning || list.byId[id]?.blank === true) return 'running'
@@ -1575,7 +1608,10 @@
             const fitZones = (labelLen, runIds, unreadIds, bIds) => {
               if (tabsStrip.clientWidth === 0) return false /* 传感器失效：按溢出处理 */
               tabsStrip.toggleAttribute('data-compact', labelLen < 4)
-              const orderedIds = insertKids([...runIds, ...unreadIds, ...bIds])
+              /* 去重：固定 + 当前保底可能让同一 id 进两份列表（如固定在
+                 运行区、又作为当前已读进 baseB）——节点只排一次，对齐
+                 循环不再反复挪动它。 */
+              const orderedIds = [...new Set(insertKids([...runIds, ...unreadIds, ...bIds]))]
               const wantedGroups = orderedIds.map(id => {
                 const agg = aggregate(id)
                 const summary = list.byId[id]
@@ -1623,29 +1659,32 @@
             const layoutKey = keyParts.join('\x1e')
             if (tabsStrip.clientWidth > 0 && layoutKey !== lastLayoutKey) {
               lastLayoutKey = layoutKey
-              /* 当前在已读区时保底显示（阶段一就带上，绝不因裁剪消失）。 */
+              /* 当前会话所在区被显示开关关掉时保底单显（阶段一就带上，绝不因裁剪消失）。 */
               const currentZone = currentTabId === undefined ? undefined : zoneOf(currentTabId)
+              const baseR = currentZone === 'running' ? [currentTabId] : []
+              const baseU = currentZone === 'unread' ? [currentTabId] : []
               const baseB = currentZone === 'read' ? [currentTabId] : []
               /* 阶段一：运行区+完成区全员（缩字 5→1，仍不够按
-                 「完成区尾→运行区尾」省略，当前绝不省）。 */
-              let runIds = zoneRun
-              let unreadIds = zoneUnread
+                 「完成区尾→运行区尾」省略，当前绝不省）。分区显示开关：
+                 关 = 该区非固定成员不进条子（固定恒显，当前经 base* 兜底）。 */
+              let runIds = tabsShowRun ? zoneRun : [...new Set([...pinnedIds, ...baseR])]
+              let unreadIds = tabsShowUnread ? zoneUnread : baseU
               let labelLen = 6
               while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
               if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
-                const droppable = [...zoneUnread.slice().reverse(), ...zoneRun.slice().reverse()]
+                const droppable = [...unreadIds.slice().reverse(), ...runIds.slice().reverse()]
                   .filter(id => id !== currentTabId && !pinnedSet.has(id))
                 let lo = 0
                 let hi = droppable.length
                 while (lo < hi) {
                   const mid = Math.floor((lo + hi) / 2)
                   const drop = new Set(droppable.slice(0, mid))
-                  if (fitZones(1, zoneRun.filter(id => !drop.has(id)), zoneUnread.filter(id => !drop.has(id)), baseB)) hi = mid
+                  if (fitZones(1, runIds.filter(id => !drop.has(id)), unreadIds.filter(id => !drop.has(id)), baseB)) hi = mid
                   else lo = mid + 1
                 }
                 const drop = new Set(droppable.slice(0, lo))
-                runIds = zoneRun.filter(id => !drop.has(id))
-                unreadIds = zoneUnread.filter(id => !drop.has(id))
+                runIds = runIds.filter(id => !drop.has(id))
+                unreadIds = unreadIds.filter(id => !drop.has(id))
                 fitZones(1, runIds, unreadIds, baseB)
                 labelLen = 1
               }
@@ -1657,9 +1696,9 @@
                 return zoneB.filter(id => shown.has(id))
               }
               let bShown = 0
-              /* 隐藏已读区：整段跳过补位——当前在已读区时 baseB 已保底单显，
-                 headReads(0) 同样含当前，lastShownIds 不误判「未显示」。 */
-              if (labelLen > 1 && !tabsHideRead) {
+              /* 显示已读的关：整段跳过补位——当前在已读区时 baseB 已保底
+                 单显，headReads(0) 同样含当前，lastShownIds 不误判「未显示」。 */
+              if (labelLen > 1 && tabsShowRead) {
                 let lo = 0
                 let hi = zoneB.length
                 while (lo < hi) {

@@ -29,6 +29,10 @@ web-server 路由托管手机访问的 web 实例与 PWA 安装清单。
 ### CLI 一键安装
 
 ```bash
+# Windows 桌面版（原生 WCO 标题栏：控件条 / 会话 Tab 条 / 服务器切换全功能）
+dsh plugin --profile desktop add dsh-geek-workbench-ui
+
+# Web 版（浏览器 / PWA 打开 DSH Web GUI 时生效）
 dsh plugin --profile web add dsh-geek-workbench-ui
 ```
 
@@ -38,11 +42,14 @@ dsh plugin --profile web add dsh-geek-workbench-ui
 > **懒人一键装**：把下面代码块整段复制、粘贴给你的 DSH AI 助手，它会帮你装好 👇
 
 ```text
-为我的 DeepSeek Harness（Windows 桌面版）安装插件 dsh-geek-workbench-ui ——
+为我的 DeepSeek Harness 安装插件 dsh-geek-workbench-ui ——
 极客 UI 工作台：标题栏、会话 Tab 条、聊天宽度、侧栏细节、手机访问二维码。
 GitHub 仓库：https://github.com/heartacker/dsh-geek-workbench-ui
 npm 包：dsh-geek-workbench-ui
-请执行：dsh plugin --profile web add dsh-geek-workbench-ui（或 install_bundle dsh-geek-workbench-ui）
+请按我使用的版本执行（两个都装也可以）：
+- Windows 桌面版：dsh plugin --profile desktop add dsh-geek-workbench-ui
+- Web 版（浏览器 / PWA）：dsh plugin --profile web add dsh-geek-workbench-ui
+（或 install_bundle dsh-geek-workbench-ui）
 ```
 
 ### 其他方式
@@ -179,9 +186,11 @@ sequenceDiagram
      区内永不重排，切换会话只移动高亮；
    - **折叠区** = ⋯ 下拉：放不下的老年份已读会话沉在这里，
      点开即复活到已读区头部（候传区，不是垃圾桶）；
-   - **隐藏已读 Tab**（工作区下拉左列底部开关）：开 = 条子只留
-     运行 + 完成两区（固定照常列首，当前已读会话保底单显）；已读
-     会话仍在 ⋯ 下拉与 Ctrl+Tab 快速切换器里全量可切，关掉即还原；
+   - **分区显示开关**（工作区下拉「设置」组）：显示正在运行的 /
+     显示未读的 / 显示已读的三区独立显隐——关闭的区不占条子（固定
+     标签恒显、当前会话所在区保底单显）；隐藏的会话仍在 ⋯ 下拉与
+     Ctrl+Tab 快速切换器里全量可切，开回来即还原（旧「隐藏已读」
+     状态自动迁移）；
    - 运行中 = 旋转图标；子代理在跑 = 虚线旋转；跑完未看 = 绿点；
      **完成已读不带图标**（位置让给文字）；
    - 每个 tab 一圈 1px 描边（color-mix 派生），当前会话 = 主题色描边；
@@ -201,7 +210,9 @@ sequenceDiagram
    手机访问分区——紧凑横排：左 148px 二维码，右信息列（网络标题 / 提示 /
    掩码 URL / 操作行）。**令牌防泄密**：URL 屏显掩码（`?token=••••••`），
    「复制链接」按钮把**含令牌的完整 URL** 写入剪贴板（clipboard API，
-   非安全上下文自动 execCommand 兜底，成功反馈「已复制 ✓」）——完整链接
+   非安全上下文自动 execCommand 兜底，成功反馈「已复制 ✓」+ 轻提示备注
+   「token 在软件重启后失效」——token 为进程级，软件重启即换新，旧链接
+   打不开，届时重新复制 / 扫码；二维码里的链接同源同限）——完整链接
    只进剪贴板不上屏，防投屏 / 旁窥。分区顶部按
    `networks` 配置列出网络页签
    （WiFi / 蒲公英 / …，只有一个时自动隐藏），点击切换对应网络的二维码。
