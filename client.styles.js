@@ -278,7 +278,7 @@
       '  position: relative;',
       '}',
       '.dsh-ctb-tablist:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
-      /* 前排折叠开关（条子最左双箭头图标）：折起优先组（固定 → 运行中 → 未读），
+      /* 前排折叠开关（工作区右侧双箭头图标）：折起优先组（固定 → 运行中 → 未读），
          与 ⋯ 同规格的紧凑按钮；折起态主题色点明 + 计数角标。 */
       '.dsh-ctb-tabfold {',
       '  flex: 0 0 auto; align-self: center; height: calc(100% - 8px); padding: 0 5px;',

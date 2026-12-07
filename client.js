@@ -983,7 +983,7 @@
           tabsListButton.title = '会话'
           tabsListButton.setAttribute('aria-haspopup', 'menu')
           tabsListButton.setAttribute('aria-expanded', 'false')
-          /* 前排折叠开关（条子最左双箭头）：一键收起 / 展开优先组——
+          /* 前排折叠开关（工作区右侧双箭头）：一键收起 / 展开优先组——
              有固定折固定、没固定折运行中、再没有折未读（按此优先级取
              第一个非空组；组是否被显示开关关着不影响规则，折起只是
              不进条子）。与分区显示开关正交：⋯ 下拉 / Ctrl+Tab 快切
@@ -1010,9 +1010,13 @@
             lastLayoutKey = '' /* 布局指纹不含折叠态：强制重排一次 */
             renderTabs()
           })
+          /* 条内排列 = [工作区▾][折叠开关][tab 滚动视口][⋯]：工作区居条首
+             （右缘贴侧栏右缘），折叠开关夹在工作区与首个 tab 之间（左缘对齐
+             侧栏右缘），⋯ 恒贴可视右缘。此前把工作区误挪条尾——多 tab 溢出
+             时被滚出可视区（「不见了」的根因），回到条首即恒显。 */
+          tabsStrip.appendChild(wsButton)
           tabsStrip.appendChild(foldButton)
           tabsStrip.appendChild(tabsViewport)
-          tabsStrip.appendChild(wsButton)
           tabsStrip.appendChild(tabsListButton)
 
           /* ⋯ 下拉：全部会话快速切换（运行中/未读排前，当前打勾）；
@@ -1592,7 +1596,7 @@
               }
             }
             /* 排布契约（三区 v4）：
-               tab 条 = [折叠开关][运行区][完成区(未读)][已读区(新→老)][工作区▾][⋯]：
+               tab 条 = [工作区▾][折叠开关][运行区][完成区(未读)][已读区(新→老)][⋯]：
                - 运行区 = 运行中/子代理运行/空白新会话；
                  完成区 = 跑完未读；已读区 = 完成已读（最新入区在前，
                  最老沉向 ⋯ 端，折叠进 ⋯ 下拉）；
@@ -1697,7 +1701,7 @@
               foldButton.setAttribute('aria-expanded', frontFoldOn ? 'false' : 'true')
               foldButton.toggleAttribute('data-on', frontFoldOn)
               foldButton.title = (frontFoldOn ? '展开' : '收起') + foldName + '标签（' + String(foldedCount)
-                + ' 个）——最左开关：有固定折固定，没固定折运行中，再没有折未读'
+                + ' 个）——有固定折固定，没固定折运行中，再没有折未读'
             }
             /* Ctrl+Tab 轮换序 = 三区队列拼接（与条子视觉序一致，折叠在列）；
                分组模式下运行/未读走显示序，轮换序与视觉序保持同源。 */
@@ -2152,9 +2156,10 @@
           const stopTabsStatus = ctx.uiSession.sessionStatus.subscribe(scheduleRenderTabs)
           renderTabs()
 
-          /* 定位：侧栏展开时让首个 tab 左缘对齐侧栏右缘（主内容区左缘），
-             折叠开关垫在条首占位；工作区切换挪至条尾（随 ⋯ 靠右聚簇），
-             侧栏折叠或过窄时整条紧跟官方标题菜单右侧。 */
+          /* 定位：工作区切换居条首——右缘贴侧栏右缘（按左侧余量动态放宽
+             区名宽度）；折叠开关紧随其后（左缘对齐侧栏右缘 = 内容区左界）；
+             tab 视口接续排布，⋯ 恒贴可视右缘；侧栏折叠或过窄时整条紧跟
+             官方标题菜单右侧。 */
           let observedSidebar = null
           const findSidebarEl = () => {
             /* 官方侧栏列：哈希前缀 + 语义后缀 sidebarCol（本插件既有的
@@ -2191,11 +2196,13 @@
                 }
                 const sRect = sidebarEl.getBoundingClientRect()
                 if (sRect.width > 0) {
-                  const tabAnchorLeft = Math.round(sRect.right) + 16
-                  /* 工作区切换已挪条尾：条首 = 折叠开关，首个 tab 对齐主内容
-                     区左缘——条子左缘 = 锚点减折叠开关占宽（隐藏时零占宽）。 */
-                  const foldSpan = foldButton.hidden ? 0 : (foldButton.offsetWidth || 24) + 4
-                  tabsStrip.style.left = Math.max(menuLeft, tabAnchorLeft - foldSpan) + 'px'
+                  /* 工作区右缘贴侧栏右缘（垫在侧栏顶带，按左侧余量动态放宽
+                     区名宽度）；折叠开关左缘对齐侧栏右缘；tab 视口接续。 */
+                  const sidebarRight = Math.round(sRect.right)
+                  const availWs = Math.max(80, sidebarRight - menuLeft - 8)
+                  wsButton.style.maxWidth = availWs + 'px'
+                  const wsSpan = (wsButton.offsetWidth || 120) + 8
+                  tabsStrip.style.left = Math.max(menuLeft, sidebarRight - wsSpan) + 'px'
                   return true
                 }
               }
@@ -2221,11 +2228,13 @@
                 }
                 const sRect = sidebarEl.getBoundingClientRect()
                 if (sRect.width > 0) {
-                  /* 首个 tab 左缘对齐主内容区顶边（越过卡片圆角）；条首是
-                     折叠开关（隐藏时零占宽），工作区切换在条尾不参与定位。 */
-                  const tabAnchorLeft = Math.round(sRect.right + 16)
-                  const foldSpan = foldButton.hidden ? 0 : (foldButton.offsetWidth || 24) + 4
-                  tabsStrip.style.left = Math.max(menuLeft, tabAnchorLeft - foldSpan) + 'px'
+                  /* 工作区右缘贴侧栏右缘（垫在侧栏顶带，按左侧余量放宽）；
+                     折叠开关左缘对齐侧栏右缘；tab 视口接续排布。 */
+                  const sidebarRight = Math.round(sRect.right)
+                  const availWs = Math.max(80, sidebarRight - menuLeft - 8)
+                  wsButton.style.maxWidth = availWs + 'px'
+                  const wsSpan = (wsButton.offsetWidth || 120) + 8
+                  tabsStrip.style.left = Math.max(menuLeft, sidebarRight - wsSpan) + 'px'
                   return true
                 }
               }
