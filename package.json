@@ -1,6 +1,6 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.18.0",
+  "version": "1.18.1",
   "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、服务器切换、侧栏细节",
   "type": "module",
   "license": "MIT",
@@ -12,6 +12,11 @@
   "homepage": "https://github.com/heartacker/dsh-geek-workbench-ui#readme",
   "bugs": "https://github.com/heartacker/dsh-geek-workbench-ui/issues",
   "keywords": [
+    "dsh-like-rdp",
+    "rdp",
+    "mstsc",
+    "remote-desktop",
+    "server-switcher",
     "dsh",
     "dsh-plugin",
     "dsh-bundle",

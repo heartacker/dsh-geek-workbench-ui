@@ -44,6 +44,7 @@
     let onDocPointerDown = null
     let onDocKeyDown = null
     let editingId = null
+    let formKeyKind = 'token' /* 表单当前 key 类型：粘贴稳定收藏链接置 entry，collectFormEntry 消费后复位 */
     let remoteHost = null /* 桌面壳内嵌层宿主（单实例叠放多 webview，见「桌面壳内嵌」节） */
     const remoteSessions = new Map() /* origin -> { origin, url, label, bridge, lease, pane, web, busy, err, unsubscribe, lastPingMs } */
     let activeOrigin = null /* 当前前景会话的 origin（null = 已缩小到后台或在本机） */
@@ -102,6 +103,25 @@
       return /^[A-Za-z0-9_\-]{20,64}$/.test(value) ? value : null
     }
 
+    /** 粘贴内容 → { key, kind }：kind 'token'（?token= URL / 裸键）或
+        'entry'（稳定收藏链接 …/mobile-entry?key=…——key 是对方持久化的
+        钥匙，连接时宿主半先打跳板换「当时」的 token，对方重启不失效）。 */
+    const extractKeyInfoFromPaste = (text) => {
+      const value = typeof text === 'string' ? text.trim() : ''
+      if (value === '') return null
+      const asUrl = parseHttpUrl(value)
+      if (asUrl !== null) {
+        const token = asUrl.searchParams.get('token')
+        if (typeof token === 'string' && token !== '') return { key: token, kind: 'token' }
+        if (asUrl.pathname.includes('/titlebar-tools/mobile-entry')) {
+          const key = asUrl.searchParams.get('key')
+          if (typeof key === 'string' && key !== '') return { key, kind: 'entry' }
+        }
+        return null
+      }
+      return /^[A-Za-z0-9_\-]{20,64}$/.test(value) ? { key: value, kind: 'token' } : null
+    }
+
     /** 智能识别区：从一大段文字里拆出 { addr, token }——优先完整 URL，
         其次裸 IPv4/主机名:端口（含全角冒号）；token 从 URL 查询、正文
         token=… 或裸 43 字符键提取。识别不出返回 null（调用方不拦截）。 */
@@ -110,6 +130,7 @@
       if (value === '') return null
       let addr = null
       let token = null
+      let kind = 'token'
       let residue = value
       const urlMatch = value.match(/https?:\/\/[^\s<>"'`)\]]+/i)
       if (urlMatch !== null) {
@@ -117,9 +138,11 @@
         const candidate = urlMatch[0].replace(/[.,;!?，。；！？）】」』]+$/, '')
         const parsed = parseHttpUrl(candidate)
         if (parsed !== null) {
-          addr = parsed.host + parsed.pathname.replace(/\/+$/, '')
-          const t = parsed.searchParams.get('token')
-          if (typeof t === 'string' && t !== '') token = t
+          /* 稳定收藏链接：路径是跳板，地址只取 host，key 记 entry 类型。 */
+          const isEntry = parsed.pathname.includes('/titlebar-tools/mobile-entry')
+          addr = isEntry ? parsed.host : parsed.host + parsed.pathname.replace(/\/+$/, '')
+          const t = parsed.searchParams.get(isEntry ? 'key' : 'token')
+          if (typeof t === 'string' && t !== '') { token = t; if (isEntry) kind = 'entry' }
           residue = value.replace(candidate, ' ')
         }
       }
@@ -136,7 +159,7 @@
         }
       }
       if (addr === null && token === null) return null
-      return { addr, token }
+      return { addr, token, kind }
     }
 
     /* ============ 回程胶囊（在目标实例上运行） ============ */
@@ -579,10 +602,6 @@
       remoteHost.layer.style.visibility = 'hidden'
       remoteHost.layer.style.pointerEvents = 'none'
       remoteHost.pill.setAttribute('data-minimized', '1')
-      remoteHost.foldBtn.textContent = '▴'
-      remoteHost.foldBtn.title = L('恢复远程视图', 'Restore remote view')
-      remoteHost.goBtn.textContent = L('退出远程', 'Exit remote')
-      remoteHost.goBtn.title = L('断开全部远程连接并关闭工具条', 'Disconnect all remotes and close toolbar')
       renderRemoteTabs()
       syncRemoteButtonBadge()
       syncPanelBackdrop()
@@ -611,6 +630,19 @@
       if (remoteHost === null) return
       const { tabsEl, pill } = remoteHost
       tabsEl.replaceChildren()
+      /* 首位固定「本机」段：点它 = 回本机（远程全部后台保活）——当前
+         视图是谁一目了然，不再需要独立的最小化 / 返回按钮。 */
+      const localTab = document.createElement('div')
+      localTab.className = 'tab local'
+      if (activeOrigin === null) localTab.dataset.active = '1'
+      const localBtn = document.createElement('button')
+      localBtn.type = 'button'
+      localBtn.className = 'tabbtn'
+      localBtn.textContent = L('🏠 本机', '🏠 Local')
+      localBtn.title = L('回到本机实例——远程会话后台保活，随时点远程段切回', 'Back to the local instance; remotes keep running')
+      localBtn.addEventListener('click', () => { if (activeOrigin !== null) minimizeRemote() })
+      localTab.appendChild(localBtn)
+      tabsEl.appendChild(localTab)
       const single = remoteSessions.size === 1
       for (const s of remoteSessions.values()) {
         const tab = document.createElement('div')
@@ -657,11 +689,6 @@
         s.pane.style.zIndex = on ? '1' : '0'
       }
       remoteHost.pill.removeAttribute('data-minimized')
-      remoteHost.foldBtn.textContent = '—'
-      remoteHost.foldBtn.title = L('缩小到后台（远程继续运行，回到本机工作）',
-        'Minimize to background (keep remotes running, work locally)')
-      remoteHost.goBtn.textContent = L('返回本机', 'Local')
-      remoteHost.goBtn.title = L('断开远程连接并返回本机', 'Disconnect remotes and return to local')
       renderRemoteTabs()
       syncRemoteButtonBadge()
       syncPanelBackdrop()
@@ -915,26 +942,13 @@
       const tabsEl = document.createElement('div')
       tabsEl.className = 'tabs'
 
-      const goBtn = document.createElement('button')
-      goBtn.type = 'button'
-      goBtn.className = 'go'
-      goBtn.textContent = L('返回本机', 'Local')
-      goBtn.title = L('断开远程连接并返回本机', 'Disconnect remotes and return to local')
-
       const swapBtn = document.createElement('button')
       swapBtn.type = 'button'
       swapBtn.className = 'swap'
       swapBtn.innerHTML = SWAP_SVG
       swapBtn.title = L('快速切换 / 管理连接', 'Quick-switch / manage connections')
 
-      const foldBtn = document.createElement('button')
-      foldBtn.type = 'button'
-      foldBtn.className = 'fold'
-      foldBtn.textContent = '—'
-      foldBtn.title = L('缩小到后台（远程继续运行，回到本机工作）',
-        'Minimize to background (keep remotes running, work locally)')
-
-      pill.append(grip, pingEl, tabsEl, goBtn, swapBtn, foldBtn)
+      pill.append(grip, pingEl, tabsEl, swapBtn)
       layer.append(deck, drag)
       document.body.append(layer, pill)
 
@@ -942,23 +956,12 @@
       placePill(pill, readPillPos())
 
       const host = {
-        layer, deck, pill, pingEl, tabsEl, goBtn, swapBtn, foldBtn,
+        layer, deck, pill, pingEl, tabsEl, swapBtn,
         visible: false, closeQmenu: null, stopPing: null,
       }
       remoteHost = host
 
-      goBtn.addEventListener('click', closeAllRemotes)
       swapBtn.addEventListener('click', () => { toggleQmenu(swapBtn) })
-      foldBtn.addEventListener('click', () => {
-        if (isRemoteVisible()) {
-          minimizeRemote()
-        } else {
-          const target = (lastActiveOrigin !== null && remoteSessions.has(lastActiveOrigin))
-            ? lastActiveOrigin
-            : Array.from(remoteSessions.keys())[0]
-          if (target !== undefined) activateSession(target)
-        }
-      })
       return host
     }
 
@@ -1150,7 +1153,7 @@
         row.className = 'row'
         const input = document.createElement('input')
         input.type = 'text'
-        input.placeholder = L('粘贴新 key 或完整分享 URL（http://…/?token=…）', 'Paste new key or full share URL')
+        input.placeholder = L('粘贴新 key、完整分享 URL 或稳定收藏链接（…/mobile-entry?key=…）', 'Paste a key, share URL, or stable link')
         input.autocomplete = 'off'
         input.spellcheck = false
         const save = document.createElement('button')
@@ -1166,8 +1169,8 @@
         box.append(msg, row)
         itemEl.appendChild(box)
         save.addEventListener('click', async () => {
-          const token = extractTokenFromPaste(input.value)
-          if (token === null) { toast(L('没识别出 key（43 字符 token 或带 token= 的 URL）', 'No key recognized')); input.focus(); return }
+          const info = extractKeyInfoFromPaste(input.value)
+          if (info === null) { toast(L('没识别出 key（token、带 token= 的 URL 或稳定收藏链接）', 'No key recognized (token, share URL, or stable link)')); input.focus(); return }
           /* 同 saveForm：清单未加载时整表 PUT 会清掉全部条目。 */
           if (currentList === null) {
             toast(L('清单尚未加载成功，稍后再试', 'The list has not loaded; try again shortly'))
@@ -1175,7 +1178,9 @@
           }
           save.disabled = true
           try {
-            const servers = (currentList?.servers ?? []).map(s => (s.id === server.id ? { ...s, token } : s))
+            const servers = (currentList?.servers ?? []).map(s => (s.id === server.id
+              ? { ...s, token: info.key, tokenSource: { type: 'manual', ...(info.kind === 'entry' ? { kind: 'entry' } : {}) } }
+              : s))
             await fetchJson('/titlebar-tools/server-switcher', {
               method: 'PUT',
               headers: { 'content-type': 'application/json' },
@@ -1267,6 +1272,7 @@
     /* ---- 新增 / 编辑表单 ---- */
     const showForm = (server) => {
       editingId = server?.id ?? null
+      formKeyKind = 'token'
       const isLog = server?.tokenSource?.type === 'logfile'
       formEl.elements.label.value = server?.label ?? ''
       formEl.elements.url.value = server?.url ?? ''
@@ -1274,10 +1280,10 @@
       formEl.elements.token.placeholder = L(
         server !== undefined && server !== null && server.hasToken === true
           ? '已保存 ' + String(server.tokenPreview ?? '') + ' —— 留空保持不变'
-          : '43 字符 token（粘贴分享 URL 自动提取）',
+          : '43 字符 token / 稳定收藏 key（粘贴链接自动提取）',
         server !== undefined && server !== null && server.hasToken === true
           ? 'Saved ' + String(server.tokenPreview ?? '') + ' — leave blank to keep'
-          : '43-char token (auto-extracted from a share URL)')
+          : '43-char token or stable key (auto-extracted)')
       formEl.elements.type.value = isLog ? 'logfile' : 'manual'
       formEl.elements.path.value = server?.tokenSource?.path ?? ''
       formEl.elements.pattern.value = server?.tokenSource?.pattern ?? ''
@@ -1299,20 +1305,29 @@
     }
 
     const collectFormEntry = () => {
-      const urlText = formEl.elements.url.value.trim()
-      /* 智能粘贴：地址框里贴完整分享 URL → 顺手提取 key 并清成纯地址。 */
+      let urlText = formEl.elements.url.value.trim()
+      /* 智能粘贴：地址框里贴完整分享 URL → 顺手提取 key 并清成纯地址；
+         稳定收藏链接（…/mobile-entry?key=…）→ 地址剥回 host、key 记为
+         entry 类型（连接时先打对方跳板换当时 token）。 */
       /* key 框兜底：手工键入 / 早期粘进的完整分享 URL 也剥成纯 token。 */
       let token = extractTokenFromPaste(formEl.elements.token.value) ?? formEl.elements.token.value.trim()
       const asUrl = parseHttpUrl(urlText.startsWith('http') ? urlText : 'http://' + urlText)
       if (token === '' && asUrl !== null) {
-        const fromUrl = asUrl.searchParams.get('token')
-        if (typeof fromUrl === 'string' && fromUrl !== '') token = fromUrl
+        const isEntryUrl = asUrl.pathname.includes('/titlebar-tools/mobile-entry')
+        const fromUrl = asUrl.searchParams.get(isEntryUrl ? 'key' : 'token')
+        if (typeof fromUrl === 'string' && fromUrl !== '') {
+          token = fromUrl
+          if (isEntryUrl) formKeyKind = 'entry'
+        }
       }
+      /* 地址里粘进整条链接的兜底：剥掉跳板路径，只留 host[:port]。 */
+      urlText = urlText.replace(/\/titlebar-tools\/mobile-entry.*$/i, '')
       const entry = {
         label: formEl.elements.label.value.trim(),
         url: urlText.replace(/[?#].*$/, '').replace(/\/+$/, ''),
-        tokenSource: { type: formEl.elements.type.value },
+        tokenSource: { type: formEl.elements.type.value, ...(formKeyKind === 'entry' ? { kind: 'entry' } : {}) },
       }
+      formKeyKind = 'token'
       if (entry.tokenSource.type === 'logfile') {
         entry.tokenSource.path = formEl.elements.path.value.trim()
         const pattern = formEl.elements.pattern.value.trim()
@@ -1511,8 +1526,8 @@
       const field = (forWhat, label, inner) => '<div class="fl" data-for="' + forWhat + '"><label>' + label + '</label>' + inner + '</div>'
       form.innerHTML =
         field('common', L('智能识别', 'Smart paste'), '<textarea name="smart" rows="2" placeholder="'
-          + L('整段粘到这里：分享 URL（http://IP:端口/?token=…）或包含 IP / 端口 / key 的任意文字——自动拆填下方各项',
-            'Paste a whole blob here: a share URL or any text containing host / port / key — fields below fill automatically')
+          + L('整段粘到这里：分享 URL / 稳定收藏链接（…/mobile-entry?key=…）或包含 IP / 端口 / key 的任意文字——自动拆填下方各项',
+            'Paste a whole blob here: a share URL, stable link, or any text containing host / port / key — fields below fill automatically')
           + '"></textarea>')
         + field('common', L('名称', 'Name'), '<input name="label" type="text" maxlength="60" placeholder="' + L('如：办公室服务器', 'e.g. Office server') + '" />')
         + field('common', L('地址', 'Address'), '<input name="url" type="text" placeholder="192.168.1.10:3080" />')
@@ -1537,13 +1552,18 @@
         const parsed = parseHttpUrl(value.startsWith('http') ? value : 'http://' + value)
         if (parsed === null) return
         event.preventDefault()
-        let base = parsed.host + parsed.pathname.replace(/\/+$/, '')
+        /* 稳定收藏链接：路径是跳板，地址只取 host，key 记 entry 类型。 */
+        const isEntry = parsed.pathname.includes('/titlebar-tools/mobile-entry')
+        let base = isEntry ? parsed.host : parsed.host + parsed.pathname.replace(/\/+$/, '')
         if (base === '') base = parsed.host
         formEl.elements.url.value = base
-        const token = parsed.searchParams.get('token')
+        const token = parsed.searchParams.get(isEntry ? 'key' : 'token')
         if (typeof token === 'string' && token !== '') {
           formEl.elements.token.value = token
-          toast(L('已提取地址 ' + base + ' 与 key', 'Extracted ' + base + ' and the key'))
+          formKeyKind = isEntry ? 'entry' : 'token'
+          toast(isEntry
+            ? L('已识别稳定收藏链接：' + base + '（key 重启不失效）', 'Recognized stable link: ' + base)
+            : L('已提取地址 ' + base + ' 与 key', 'Extracted ' + base + ' and the key'))
         } else {
           toast(L('已识别地址：' + base, 'Recognized: ' + base))
         }
@@ -1553,10 +1573,11 @@
          避免整条 URL 被当 key 存进去（与清单行内补录同规则）。 */
       form.elements.token.addEventListener('paste', (event) => {
         const text = event.clipboardData?.getData('text')
-        const token = extractTokenFromPaste(typeof text === 'string' ? text : '')
-        if (token === null) return
+        const info = extractKeyInfoFromPaste(typeof text === 'string' ? text : '')
+        if (info === null) return
         event.preventDefault()
-        formEl.elements.token.value = token
+        formEl.elements.token.value = info.key
+        formKeyKind = info.kind
       })
       /* 智能识别区：独立的大段文字入口——粘贴内容原样落进框里（可复查、
         可改、可再识别），解析结果只落下方字段，不清原文；回车 = 确认
@@ -1568,10 +1589,13 @@
           formEl.elements.url.value = found.addr
           if (formEl.elements.label.value.trim() === '') formEl.elements.label.value = found.addr
         }
-        if (found.token !== null) formEl.elements.token.value = found.token
+        if (found.token !== null) {
+          formEl.elements.token.value = found.token
+          if (found.kind === 'entry') formKeyKind = 'entry'
+        }
         const parts = []
         if (found.addr !== null) parts.push(found.addr)
-        if (found.token !== null) parts.push(L('key ✓', 'key ✓'))
+        if (found.token !== null) parts.push(found.kind === 'entry' ? L('稳定收藏 key ✓', 'stable key ✓') : L('key ✓', 'key ✓'))
         toast(L('已识别：' + parts.join(' · '), 'Recognized: ' + parts.join(' · ')))
       }
       const trySmart = (text) => {

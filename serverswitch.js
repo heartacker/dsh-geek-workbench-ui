@@ -355,6 +355,22 @@ async function resolveTargetUrl(ctx, id, file = STATE_FILE) {
   /* 手改 state 文件可能写入非法 URL：此处兜底，不让 async 路由裸抛。 */
   let url
   try { url = new URL(entry.url) } catch { return { error: '服务器地址无效（' + entry.label + '）', reason: 'bad-url', status: 409 } }
+  if (entry.tokenSource?.kind === 'entry') {
+    /* 稳定收藏钥匙：先打对方跳板换「当时」的进程 token（302 是相对
+       路径，fetch 跟随后 response.url 即带 token 的目标地址），对方
+       重启也不失效；钥匙被重置则明确报错。 */
+    url.pathname = url.pathname.replace(/\/+$/, '') + '/titlebar-tools/mobile-entry'
+    url.search = 'key=' + encodeURIComponent(resolved.token)
+    try {
+      const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS) })
+      if (!(response.url ?? '').includes('token=')) {
+        return { error: '稳定钥匙被对方拒绝（可能已重置）——请重新复制稳定收藏链接', reason: 'entry', status: 409 }
+      }
+      return { url: response.url, label: entry.label }
+    } catch (error) {
+      return { error: '稳定钥匙换 token 失败：' + String(error?.message ?? error), reason: 'entry', status: 409 }
+    }
+  }
   url.search = 'token=' + encodeURIComponent(resolved.token)
   return { url: url.href, label: entry.label }
 }
