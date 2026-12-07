@@ -49,10 +49,13 @@
         zh: '窗口标题同步', en: 'Window title sync',
         descZh: '窗口标题跟随当前会话名',
         descEn: 'Keep the window title in sync with the current session' },
-      { id: 'ws-color', group: 'ui', instant: true,
+      /* hidden: 开关项不在设置中心功能页出现（标签栏细节设置统一住在
+         工作区下拉「设置」组）；注册表机制照旧——持久化 / 订阅广播 /
+         命令面板入口与 isEnabled 判定全部保留。 */
+      { id: 'ws-color', group: 'ui', instant: true, hidden: true,
         zh: '标签工作区色标', en: 'Tab workspace colors',
-        descZh: '按工作区给标签分配低饱和顶条色，一眼区分多项目',
-        descEn: 'Per-workspace accent colors on session tabs' },
+        descZh: '按工作区给标签分配低饱和顶条色（开关在工作区下拉「设置」组）',
+        descEn: 'Per-workspace accent colors on tabs (toggle lives in the workspace dropdown)' },
       { id: 'quickswitch', group: 'interact', instant: true,
         zh: 'Ctrl+Tab 快速切换器', en: 'Quick switcher',
         descZh: '会话速切面板：拼音全拼 / 首字母 / 原文模糊过滤',

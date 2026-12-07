@@ -405,6 +405,10 @@
       let startY = 0
       let baseLeft = 0
       let baseTop = 0
+      /* 点按路径保持原生：pointerdown 不抓捕获、不 preventDefault——
+         否则 Chromium 会把随后的 click 重定向到胶囊本身（go 按钮收不到，
+         「返回本机」拖过一次后就点不动）。捕获只在真正越过 4px 阈值、
+         确认是拖动后才启用，届时点按早已不成立。 */
       pill.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return
         active = true
@@ -416,8 +420,6 @@
         const rect = pill.getBoundingClientRect()
         baseLeft = rect.left
         baseTop = rect.top
-        try { pill.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
-        event.preventDefault() /* 阻选中 / 聚焦；click 不受影响 */
       })
       pill.addEventListener('pointermove', (event) => {
         if (!active) return
@@ -426,6 +428,8 @@
         if (!moved) {
           if (dx * dx + dy * dy < 16) return /* 4px 内仍当点按 */
           moved = true
+          /* 越阈 = 确认拖动：此刻才抓捕获（拖出胶囊范围也跟手）。 */
+          try { pill.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
           pill.style.transform = 'none' /* 首次越阈：摘居中，换显式坐标拖 */
         }
         const rect = pill.getBoundingClientRect()
@@ -436,14 +440,16 @@
       const endDrag = (event) => {
         if (!active) return
         active = false
+        if (!moved) return /* 纯点按：原生 click 原样放行 */
         try { pill.releasePointerCapture(event.pointerId) } catch { /* 指针已释放 */ }
-        if (!moved) return
         suppressClick = true
         const rect = pill.getBoundingClientRect()
         writePillPos({ left: rect.left, top: rect.top })
       }
       pill.addEventListener('pointerup', endDrag)
       pill.addEventListener('pointercancel', endDrag)
+      /* 拖完松手的那次 click 吞在捕获段（不误触「返回本机」/ ❤ 面板）；
+         下次 pointerdown 也会复位标志，双保险不卡死。 */
       pill.addEventListener('click', (event) => {
         if (!suppressClick) return
         suppressClick = false

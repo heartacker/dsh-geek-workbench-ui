@@ -468,6 +468,11 @@
             zoneRow('显示已读的', tabsShowRead,
               '已读区（完成已读）进条子；当前会话保底显示，⋯ 与 Ctrl+Tab 仍可切换全部',
               () => { setTabsZoneShow('read', !tabsShowRead); renderWsMenu() })
+            /* 工作区色标（彩色的）：从设置中心功能页迁来的标签栏细节开关，
+               注册表机制照旧（settings.toggle + 订阅广播即时重渲染）。 */
+            zoneRow('工作区色标', wsColorOn(),
+              '按工作区给标签分配低饱和顶条色，一眼区分多项目',
+              () => { toggleWsColor(); renderWsMenu() })
             wsMenu.appendChild(left)
             /* 右列：选中区的会话 */
             const right = document.createElement('div')
@@ -2967,6 +2972,7 @@
               gl.textContent = settings.groupLabel(group)
               featList.appendChild(gl)
               for (const f of feats) {
+                if (f.hidden === true) continue /* 开关项已迁往别处（如工作区下拉） */
                 const row = document.createElement('div')
                 row.className = 'srow'
                 const main = document.createElement('button')
