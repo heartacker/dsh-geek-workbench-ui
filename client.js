@@ -939,6 +939,11 @@
              retainedBy.mainView > 0 的那一行。 */
           const tabsStrip = document.createElement('div')
           tabsStrip.className = 'dsh-ctb-tabs'
+          /* 滚动视口：条子本体不再滚动——[折叠开关][tab 视口(滚动)][工作区▾][⋯]。
+             多 tab 溢出只滚走 tab 区，工作区 / ⋯ 恒贴可视右缘（此前整条滚动，
+             溢出时 margin-left:auto 的工作区按钮被滚出可视区——「不见了」）。 */
+          const tabsViewport = document.createElement('div')
+          tabsViewport.className = 'dsh-ctb-tabvp'
           /* 清理旧版残留的自管 style 块；样式已统一收敛到 client.styles.js。 */
           try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 无旧节点 */ }
           /* 标签外撇脚皮肤：运行时解析 bg-base 生成固定 9x9 SVG 写入 CSS 变量。 */
@@ -978,6 +983,35 @@
           tabsListButton.title = '会话'
           tabsListButton.setAttribute('aria-haspopup', 'menu')
           tabsListButton.setAttribute('aria-expanded', 'false')
+          /* 前排折叠开关（条子最左双箭头）：一键收起 / 展开优先组——
+             有固定折固定、没固定折运行中、再没有折未读（按此优先级取
+             第一个非空组；组是否被显示开关关着不影响规则，折起只是
+             不进条子）。与分区显示开关正交：⋯ 下拉 / Ctrl+Tab 快切
+             全量可切，当前会话保底恒显（「永不折叠」承诺同款）。
+             状态持久化，重启保持。 */
+          let frontFoldOn = false
+          try { frontFoldOn = localStorage.getItem('dsh-ctb-frontfold') === '1' } catch { /* 忽略 */ }
+          const foldButton = document.createElement('button')
+          foldButton.type = 'button'
+          foldButton.className = 'dsh-ctb-tabfold'
+          /* 图标用同款 stroke 风 SVG 双箭头（字形 «/» 观感像书名号，弃用）。 */
+          const FOLD_SVG_LEFT = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M7.5 4L3.5 8L7.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 4L8.5 8L12.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          const FOLD_SVG_RIGHT = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.5 4L12.5 8L8.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 4L7.5 8L3.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          const foldChev = document.createElement('span')
+          foldChev.className = 'chev'
+          foldChev.innerHTML = FOLD_SVG_LEFT
+          const foldCountEl = document.createElement('span')
+          foldCountEl.className = 'n'
+          foldButton.append(foldChev, foldCountEl)
+          foldButton.hidden = true
+          foldButton.addEventListener('click', () => {
+            frontFoldOn = !frontFoldOn
+            try { localStorage.setItem('dsh-ctb-frontfold', frontFoldOn ? '1' : '0') } catch { /* 忽略 */ }
+            lastLayoutKey = '' /* 布局指纹不含折叠态：强制重排一次 */
+            renderTabs()
+          })
+          tabsStrip.appendChild(foldButton)
+          tabsStrip.appendChild(tabsViewport)
           tabsStrip.appendChild(wsButton)
           tabsStrip.appendChild(tabsListButton)
 
@@ -1558,7 +1592,7 @@
               }
             }
             /* 排布契约（三区 v4）：
-               tab 条 = [运行区][完成区(未读)][已读区(新→老)][⋯ 折叠区]：
+               tab 条 = [折叠开关][运行区][完成区(未读)][已读区(新→老)][工作区▾][⋯]：
                - 运行区 = 运行中/子代理运行/空白新会话；
                  完成区 = 跑完未读；已读区 = 完成已读（最新入区在前，
                  最老沉向 ⋯ 端，折叠进 ⋯ 下拉）；
@@ -1571,7 +1605,9 @@
                  省略；已读区仅在舒适字宽（≥2 字）时补位，从 ⋯ 端裁老；
                - 分区显示开关（工作区下拉「设置」组）：关 = 对应区非固定
                  成员不进条子，当前所在区经 baseR/baseU/baseB 保底单显，
-                 固定恒显；⋯ / 快速切换器不受影响。 */
+                 固定恒显；⋯ / 快速切换器不受影响；
+               - 前排折叠开关（最左双箭头）：折起优先组——固定 → 运行中 →
+                 未读取第一个非空组；当前保底恒显，⋯ / 快切不受影响。 */
             const zoneOf = (id) => {
               const a = aggregate(id)
               if (a.running || a.kidRunning || list.byId[id]?.blank === true) return 'running'
@@ -1642,6 +1678,27 @@
             const zoneUnread = unreadDisplay.filter(pinFilter).slice(0, 10)
             /* 已读区渲染 = 最新入区在前（紧邻完成区），最老在后（⋯ 端）。 */
             const zoneB = readQ.filter(pinFilter).slice().reverse()
+            /* 前排折叠目标（优先级固定，不受显示开关影响）：固定 → 运行中 →
+               未读取第一个非空组；三组全空 = 无可折，开关整体隐藏。开关本体
+               （箭头 / 计数 / tooltip）每帧随状态与组员更新，不受布局指纹
+               门控——折起数变了指纹必变，这里兜住 tooltip 等纯文案变化。 */
+            const foldTarget = pinnedIds.length > 0 ? 'pinned'
+              : runDisplay.length > 0 ? 'running'
+                : unreadDisplay.length > 0 ? 'unread' : undefined
+            const foldName = foldTarget === 'pinned' ? '固定'
+              : foldTarget === 'running' ? '运行中' : foldTarget === 'unread' ? '未读' : ''
+            const foldedCount = foldTarget === undefined ? 0
+              : (foldTarget === 'pinned' ? pinnedIds : foldTarget === 'running' ? runDisplay : unreadDisplay)
+                .filter(id => id !== currentTabId).length
+            foldButton.hidden = foldTarget === undefined
+            if (foldTarget !== undefined) {
+              foldChev.innerHTML = frontFoldOn ? FOLD_SVG_RIGHT : FOLD_SVG_LEFT
+              foldCountEl.textContent = frontFoldOn && foldedCount > 0 ? String(foldedCount) : ''
+              foldButton.setAttribute('aria-expanded', frontFoldOn ? 'false' : 'true')
+              foldButton.toggleAttribute('data-on', frontFoldOn)
+              foldButton.title = (frontFoldOn ? '展开' : '收起') + foldName + '标签（' + String(foldedCount)
+                + ' 个）——最左开关：有固定折固定，没固定折运行中，再没有折未读'
+            }
             /* Ctrl+Tab 轮换序 = 三区队列拼接（与条子视觉序一致，折叠在列）；
                分组模式下运行/未读走显示序，轮换序与视觉序保持同源。 */
             window.__dshCtbCycle = [...pinnedIds, ...runDisplay.filter(pinFilter), ...unreadDisplay.filter(pinFilter), ...zoneB]
@@ -1670,7 +1727,7 @@
             /* 自适应排布：放得下 → 全员等长 5 字标签；不够 → 统一缩字到 1 字；
                1 字仍不够 → 从活动区尾部省略，保底 icon+1 字。 */
             const fitZones = (labelLen, runIds, unreadIds, bIds) => {
-              if (tabsStrip.clientWidth === 0) return false /* 传感器失效：按溢出处理 */
+              if (tabsViewport.clientWidth === 0) return false /* 传感器失效：按溢出处理 */
               tabsStrip.toggleAttribute('data-compact', labelLen < 4)
               /* 去重：固定 + 当前保底可能让同一 id 进两份列表（如固定在
                  运行区、又作为当前已读进 baseB）——节点只排一次，对齐
@@ -1684,32 +1741,32 @@
                 return ensureTabNode(id, summary, agg, labelLen, isCurrent, isKid, wsTitleOf.get(id))
               })
               const wantedSet = new Set(wantedGroups)
-              /* 先移除不在本轮的目标节点（保留 wsButton 与 tabsListButton） */
-              for (let node = tabsStrip.firstChild; node !== null;) {
+              /* tab 节点只住在滚动视口里（折叠开关 / 工作区 / ⋯ 是条子直接
+                 子级，不进视口）——移除不在本轮的即可，无需豁免名单。 */
+              for (let node = tabsViewport.firstChild; node !== null;) {
                 const next = node.nextSibling
-                if (node !== wsButton && node !== tabsListButton && !wantedSet.has(node)) {
-                  tabsStrip.removeChild(node)
-                }
+                if (!wantedSet.has(node)) tabsViewport.removeChild(node)
                 node = next
               }
-              /* 原位对齐顺序：已在正确位置的节点绝不移动（防 Chromium 重置 CSS 旋转动画） */
-              let cursor = wsButton.nextSibling
+              /* 原位对齐顺序：已在正确位置的节点绝不移动（防 Chromium 重置 CSS 旋转动画）。 */
+              let cursor = tabsViewport.firstChild
               for (const group of wantedGroups) {
                 if (cursor === group) {
                   cursor = group.nextSibling
                 } else {
-                  tabsStrip.insertBefore(group, cursor ?? tabsListButton)
+                  tabsViewport.insertBefore(group, cursor ?? null)
                 }
               }
-              return tabsStrip.scrollWidth <= tabsStrip.clientWidth + 4 /* +3px 结构余量：边框/抗锯齿，非真溢出 */
+              return tabsViewport.scrollWidth <= tabsViewport.clientWidth + 4 /* +3px 结构余量：边框/抗锯齿，非真溢出 */
             }
             /* 布局指纹：宽度、当前项、三区队列与各条目展示态未变时跳过重排与 DOM 测量。 */
             const activeTabId = currentIsKid ? currentId : currentTabId
             const keyParts = [
-              String(tabsStrip.clientWidth),
+              String(tabsViewport.clientWidth),
               String(activeTabId ?? ''),
               String(currentIsKid ? 1 : 0),
               String(mains.length),
+              'fold' + (frontFoldOn ? '1' : '0') + String(foldTarget ?? '-'),
             ]
             for (const id of [...zoneRun, ...zoneUnread, ...zoneB]) {
               const agg = aggregate(id)
@@ -1721,7 +1778,7 @@
               )
             }
             const layoutKey = keyParts.join('\x1e')
-            if (tabsStrip.clientWidth > 0 && layoutKey !== lastLayoutKey) {
+            if (tabsViewport.clientWidth > 0 && layoutKey !== lastLayoutKey) {
               lastLayoutKey = layoutKey
               /* 当前会话所在区被显示开关关掉时保底单显（阶段一就带上，绝不因裁剪消失）。 */
               const currentZone = currentTabId === undefined ? undefined : zoneOf(currentTabId)
@@ -1733,6 +1790,16 @@
                  关 = 该区非固定成员不进条子（固定恒显，当前经 base* 兜底）。 */
               let runIds = tabsShowRun ? zoneRun : [...new Set([...pinnedIds, ...baseR])]
               let unreadIds = tabsShowUnread ? zoneUnread : baseU
+              /* 前排折起（最左双箭头开关）：固定 → 只隐固定成员（运行 / 未读照旧）；
+                 运行中 → 整区收起（同显示开关关态，当前 baseR 保底）；未读 →
+                 同理 baseU。当前会话绝不被折（与「永不折叠」承诺一致）。 */
+              if (frontFoldOn && foldTarget === 'pinned') {
+                runIds = runIds.filter(id => !pinnedSet.has(id) || id === currentTabId)
+              } else if (frontFoldOn && foldTarget === 'running') {
+                runIds = [...new Set([...pinnedIds, ...baseR])]
+              } else if (frontFoldOn && foldTarget === 'unread') {
+                unreadIds = baseU
+              }
               let labelLen = 6
               while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
               if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
@@ -2086,7 +2153,8 @@
           renderTabs()
 
           /* 定位：侧栏展开时让首个 tab 左缘对齐侧栏右缘（主内容区左缘），
-             wsButton 紧贴侧栏右缘靠右对齐；侧栏折叠或过窄时紧跟官方标题菜单右侧。 */
+             折叠开关垫在条首占位；工作区切换挪至条尾（随 ⋯ 靠右聚簇），
+             侧栏折叠或过窄时整条紧跟官方标题菜单右侧。 */
           let observedSidebar = null
           const findSidebarEl = () => {
             /* 官方侧栏列：哈希前缀 + 语义后缀 sidebarCol（本插件既有的
@@ -2124,11 +2192,10 @@
                 const sRect = sidebarEl.getBoundingClientRect()
                 if (sRect.width > 0) {
                   const tabAnchorLeft = Math.round(sRect.right) + 16
-                  const availWs = Math.max(80, tabAnchorLeft - menuLeft - 8)
-                  wsButton.style.maxWidth = availWs + 'px'
-                  const wsSpan = (wsButton.offsetWidth || 120) + 8
-                  const alignedLeft = tabAnchorLeft - wsSpan
-                  tabsStrip.style.left = Math.max(menuLeft, alignedLeft) + 'px'
+                  /* 工作区切换已挪条尾：条首 = 折叠开关，首个 tab 对齐主内容
+                     区左缘——条子左缘 = 锚点减折叠开关占宽（隐藏时零占宽）。 */
+                  const foldSpan = foldButton.hidden ? 0 : (foldButton.offsetWidth || 24) + 4
+                  tabsStrip.style.left = Math.max(menuLeft, tabAnchorLeft - foldSpan) + 'px'
                   return true
                 }
               }
@@ -2154,14 +2221,11 @@
                 }
                 const sRect = sidebarEl.getBoundingClientRect()
                 if (sRect.width > 0) {
-                  /* 首个 tab 左缘对齐主内容区顶边（越过卡片圆角），左撇脚落在 sRect.right + 8；
-                     wsButton 按左侧剩余空间动态放宽 max-width，靠右紧贴首个 tab。 */
+                  /* 首个 tab 左缘对齐主内容区顶边（越过卡片圆角）；条首是
+                     折叠开关（隐藏时零占宽），工作区切换在条尾不参与定位。 */
                   const tabAnchorLeft = Math.round(sRect.right + 16)
-                  const availWs = Math.max(80, tabAnchorLeft - menuLeft - 8)
-                  wsButton.style.maxWidth = availWs + 'px'
-                  const wsSpan = (wsButton.offsetWidth || 120) + 8
-                  const alignedLeft = tabAnchorLeft - wsSpan
-                  tabsStrip.style.left = Math.max(menuLeft, alignedLeft) + 'px'
+                  const foldSpan = foldButton.hidden ? 0 : (foldButton.offsetWidth || 24) + 4
+                  tabsStrip.style.left = Math.max(menuLeft, tabAnchorLeft - foldSpan) + 'px'
                   return true
                 }
               }
@@ -2190,16 +2254,16 @@
           const tabsObserver = new ResizeObserver(() => { placeTabs() })
           const menuHost = document.querySelector('[data-windows-menu]')
           if (menuHost !== null) tabsObserver.observe(menuHost)
-          /* 条宽变化（窗口缩放/控件条移动）→ 重新自适应排布。 */
+          /* 视口宽变化（窗口缩放/控件条移动/折叠开关显隐）→ 重新自适应排布。 */
           const tabsStripObserver = new ResizeObserver(() => { scheduleRenderTabs() })
-          tabsStripObserver.observe(tabsStrip)
-          /* 滚轮横滑标签条 */
+          tabsStripObserver.observe(tabsViewport)
+          /* 滚轮横滑 tab 视口 */
           const onTabsWheel = (event) => {
-            if (event.deltaY === 0 || tabsStrip.scrollWidth <= tabsStrip.clientWidth) return
+            if (event.deltaY === 0 || tabsViewport.scrollWidth <= tabsViewport.clientWidth) return
             event.preventDefault()
-            tabsStrip.scrollLeft += event.deltaY
+            tabsViewport.scrollLeft += event.deltaY
           }
-          tabsStrip.addEventListener('wheel', onTabsWheel, { passive: false })
+          tabsViewport.addEventListener('wheel', onTabsWheel, { passive: false })
           document.body.appendChild(tabsStrip)
           document.body.appendChild(tabCtxMenu)
 
@@ -3369,7 +3433,7 @@
             } catch { /* 忽略 */ }
             outlineRail.remove()
             outlinePanel.remove()
-            tabsStrip.removeEventListener('wheel', onTabsWheel)
+            tabsViewport.removeEventListener('wheel', onTabsWheel)
             tabsStrip.remove()
             tabCtxMenu.remove()
             tabMenu.remove()
