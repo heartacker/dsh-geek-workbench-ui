@@ -24,11 +24,22 @@
  *   - URL = connection.authenticatedUrl(`http://<ip>:<port>`)，带进程 token；
  *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）；
  *   - action=stop 为兼容旧客户端保留：同宿主模式下无独立服务可停，直接返回。
+ *   - action=rotate 重置稳定钥匙（旧收藏链接即刻作废），返回新 stableUrl；
+ *   - mode=stable 时返回 / 二维码渲染「稳定收藏链接」（见路由 2.5）。
+ *
+ * 路由 2.5  GET /titlebar-tools/mobile-entry?key=<稳定钥匙>
+ *   稳定收藏跳板：进程 token 重启即换，手机收藏本链接即可跨重启免重扫。
+ *   钥匙持久化于同一配置文件（mobileKey 键，43 字符 base64url），恒时
+ *   比较；对上即 302 到「当时」的 token 地址——location 用相对路径，手机
+ *   浏览器按自己拨打的转发器地址解析，Host 栅栏 / cookie audience 与
+ *   直接扫 token 码完全一致。与 manifest 同理不做 connection 认证守卫
+ *   （钥匙即凭据，错钥匙 403）。
  *
  * 另含服务器切换（「换心不换皮」）路由组 /titlebar-tools/server-switcher*：
  *   清单 CRUD / token 解析 / 预检 / 导出，实现与说明见 serverswitch.js。
  */
-import { readFileSync } from 'node:fs'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
@@ -111,6 +122,46 @@ function readState() {
   } catch {
     return undefined /* 无配置文件或损坏 → 纯自动枚举 */
   }
+}
+
+/* ───────────────── 稳定收藏钥匙（mobile-entry 跳板） ───────────────── */
+
+/** 等长恒时比较：不给计时侧信道留缝。 */
+function keyMatches(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false
+  const a = Buffer.from(provided)
+  const b = Buffer.from(expected)
+  if (a.length === 0 || a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
+
+/** 只改一个字段、保留其余配置（networks / port 等）原样写回。 */
+function writeStateField(field, value) {
+  let loaded = {}
+  try { loaded = readState() ?? {} } catch { loaded = {} }
+  loaded[field] = value
+  try {
+    writeFileSync(STATE_FILE, JSON.stringify(loaded, null, 2), 'utf8')
+  } catch { /* 只读环境：钥匙仅存内存，重启后重新生成 */ }
+}
+
+/** 首次访问生成 43 字符 base64url 钥匙并落盘；已有则原样返回。 */
+function readOrMakeMobileKey() {
+  const existing = readState()?.mobileKey
+  if (typeof existing === 'string' && /^[A-Za-z0-9_-]{20,}$/.test(existing)) return existing
+  const key = randomBytes(32).toString('base64url')
+  writeStateField('mobileKey', key)
+  return key
+}
+
+function rotateMobileKey() {
+  const key = randomBytes(32).toString('base64url')
+  writeStateField('mobileKey', key)
+  return key
+}
+
+function stableEntryPath(key) {
+  return '/titlebar-tools/mobile-entry?key=' + encodeURIComponent(key)
 }
 
 /**
@@ -364,6 +415,11 @@ export function apply(ctx) {
       }
       const net = nets[network]
       if (query.get('action') === 'stop') { sendJson(200, { stopped: true }); return }
+      if (query.get('action') === 'rotate') {
+        const fresh = rotateMobileKey()
+        sendJson(200, { key: fresh, stableUrl: 'http://' + net.ip + ':' + String(net.port) + stableEntryPath(fresh) })
+        return
+      }
       if (net.ip === undefined) {
         sendJson(503, { error: '「' + net.label + '」当前无可用地址（适配器未连接或 IP 已变化），联网后自动恢复，无需改配置' })
         return
@@ -374,10 +430,11 @@ export function apply(ctx) {
         return
       }
       const url = ctx.connection.authenticatedUrl('http://' + net.ip + ':' + String(net.port))
+      const stableUrl = 'http://' + net.ip + ':' + String(net.port) + stableEntryPath(readOrMakeMobileKey())
       if (query.get('format') === 'qr') {
         try {
           const qr = qrcode(0, 'M')
-          qr.addData(url)
+          qr.addData(query.get('mode') === 'stable' ? stableUrl : url)
           qr.make()
           const svg = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
           res.statusCode = 200
@@ -389,9 +446,42 @@ export function apply(ctx) {
         }
         return
       }
-      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url })
+      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl })
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
+
+  /* 路由 2.5：稳定收藏跳板（免认证——钥匙即凭据，见文件头注）。 */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/mobile-entry',
+    handler: (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; res.end(); return }
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      const expected = readState()?.mobileKey
+      if (typeof expected !== 'string' || !keyMatches(query.get('key') ?? '', expected)) {
+        res.statusCode = 403
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end('invalid key')
+        return
+      }
+      /* 相对化 302：authenticatedUrl(base) = base + /?token=…，剥掉 base
+         让手机浏览器按自己拨打的地址解析——转发器已把 Host 规范化为回环，
+         这里无从得知也无需得知手机侧地址。 */
+      const dummy = 'http://localhost'
+      let location = '/?token='
+      try {
+        const parsed = new URL(ctx.connection.authenticatedUrl(dummy))
+        location = parsed.pathname + parsed.search
+      } catch {
+        location = ctx.connection.authenticatedUrl(dummy).slice(dummy.length) || location
+      }
+      res.statusCode = 302
+      res.setHeader('location', location)
+      res.setHeader('cache-control', 'no-store')
+      res.end()
+    },
+  }), 'titlebar-tools: GET /titlebar-tools/mobile-entry')
 
   /* 路由 3  GET /titlebar-tools/manifest.webmanifest[?start=<站内路径>]
      PWA 安装清单。客户端半在浏览器/PWA 模式下动态注入 <link rel="manifest">，

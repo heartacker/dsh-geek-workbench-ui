@@ -722,6 +722,7 @@
           sharePanel.className = 'dsh-ctb-share'
           sharePanel.innerHTML = [
             '<div class="nets"></div>',
+            '<div class="modes"></div>',
             '<div class="body">',
             '  <div class="qr"><img alt="访问二维码" /></div>',
             '  <div class="info">',
@@ -731,6 +732,7 @@
             '    <div class="row">',
             '      <button type="button" class="copy">复制链接</button>',
             '      <button type="button" class="open">浏览器打开</button>',
+            '      <button type="button" class="reset" hidden>重置钥匙</button>',
             '    </div>',
             '  </div>',
             '</div>',
@@ -742,10 +744,12 @@
           const shareUrl = sharePanel.querySelector('.url')
           const shareCopy = sharePanel.querySelector('.copy')
           const shareOpen = sharePanel.querySelector('.open')
+          const shareModes = sharePanel.querySelector('.modes')
+          const shareReset = sharePanel.querySelector('.reset')
           connectPanel.querySelector('.cshare').appendChild(sharePanel)
           let shareReqSeq = 0
           /* 令牌掩码：完整 URL 只进剪贴板不上屏，防投屏 / 旁窥泄密。 */
-          const maskShareUrl = (url) => url.replace(/([?&]token=)[^&]+/i, '$1••••••')
+          const maskShareUrl = (url) => url.replace(/([?&](?:token|key)=)[^&]+/i, '$1••••••')
           /* 复制含令牌完整链接：clipboard API 优先；非安全上下文（LAN
              http 打开的 web 版没有 clipboard API）走 execCommand 兜底。 */
           const copyShareUrl = async (url) => {
@@ -763,7 +767,76 @@
               return ok
             } catch { return false }
           }
-          const loadShare = async (network) => {
+          /* 链接模式：stable = 稳定收藏（mobile-entry 跳板，重启不失效）；
+             temp = 临时 token（重启即失效，适合临时分享）。 */
+          let shareMode = 'stable'
+          let shareData = null
+          let shareNetwork = ''
+          const renderShare = () => {
+            if (shareData === null) return
+            const wantStable = shareMode === 'stable'
+            const stable = wantStable && typeof shareData.stableUrl === 'string'
+            const link = stable ? shareData.stableUrl : shareData.url
+            shareTitle.textContent = '手机访问 · ' + shareData.label + '（' + shareData.ip + '）'
+            if (wantStable && !stable) {
+              shareStatus.textContent = '宿主半未提供稳定链接（更新插件并重启软件后可用），已显示临时链接'
+            } else if (stable) {
+              shareStatus.textContent = '手机收藏此链接 · 软件重启后依然有效（认证一次 30 天免登录；钥匙可随时重置作废）'
+            } else {
+              /* token 是进程级的：软件重启即换新，旧链接 / 旧码失效。 */
+              shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录（软件重启后 token 换新，届时重新扫码 / 复制）'
+            }
+            shareUrl.textContent = maskShareUrl(link)
+            shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr' + (stable ? '&mode=stable' : '')
+            shareOpen.disabled = false
+            shareCopy.disabled = false
+            shareReset.hidden = !stable
+            shareOpen.onclick = () => window.open(link, '_blank', 'noopener')
+            shareCopy.title = stable
+              ? '复制稳定收藏链接（重启不失效；可在本面板重置钥匙使其作废）'
+              : '复制含 token 的完整链接（token 在软件重启后失效）'
+            shareCopy.onclick = async () => {
+              if (await copyShareUrl(link)) {
+                shareCopy.textContent = '已复制 ✓'
+                window.setTimeout(() => { shareCopy.textContent = '复制链接' }, 1500)
+                showToast(stable
+                  ? '稳定链接已复制——收藏到手机即可，软件重启后依然有效'
+                  : '链接已复制——token 在软件重启后失效，届时请重新复制或扫码')
+              } else shareStatus.textContent = '复制失败——请改用手机扫码'
+            }
+          }
+          const setShareMode = (mode) => {
+            shareMode = mode
+            for (const btn of shareModes.querySelectorAll('button')) btn.classList.toggle('active', btn.dataset.mode === mode)
+            renderShare()
+          }
+          for (const [mode, text] of [['stable', '⭐ 稳定收藏'], ['temp', '⏱ 临时 token']]) {
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            btn.dataset.mode = mode
+            btn.textContent = text
+            btn.classList.toggle('active', mode === shareMode)
+            btn.addEventListener('click', () => { setShareMode(mode) })
+            shareModes.appendChild(btn)
+          }
+          shareReset.title = '重置稳定钥匙：旧收藏链接立即失效，生成新的（进程 token 不受影响）'
+          shareReset.onclick = async () => {
+            if (shareData === null || shareReset.disabled) return
+            shareReset.disabled = true
+            try {
+              const response = await fetch('/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&action=rotate', { cache: 'no-store' })
+              const data = await response.json().catch(() => ({}))
+              if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
+              shareData = { ...shareData, stableUrl: data.stableUrl }
+              renderShare()
+              showToast('钥匙已重置——旧收藏链接即刻失效，请重新复制 / 扫码')
+            } catch (error) {
+              showToast('重置失败：' + String(error?.message ?? error))
+            } finally {
+              shareReset.disabled = false
+            }
+          }
+                    const loadShare = async (network) => {
             const seq = ++shareReqSeq
             for (const tab of shareNets.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.network === network)
             shareTitle.textContent = '手机访问'
@@ -784,25 +857,9 @@
               const data = await response.json()
               if (seq !== shareReqSeq) return
               if (data.error !== undefined) throw new Error(data.error)
-              shareTitle.textContent = '手机访问 · ' + data.label + '（' + data.ip + '）'
-              /* token 是进程级的：软件重启即换新，旧链接 / 旧码失效——
-                 与「30 天免登录」并排写明，别只报喜。 */
-              shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录（软件重启后 token 换新，届时重新扫码 / 复制）'
-              shareUrl.textContent = maskShareUrl(data.url)
-              shareQr.src = '/titlebar-tools/web-server?network=' + encoded + '&format=qr'
-              shareOpen.disabled = false
-              shareCopy.disabled = false
-              shareOpen.onclick = () => window.open(data.url, '_blank', 'noopener')
-              shareCopy.title = '复制含 token 的完整链接（token 在软件重启后失效）'
-              shareCopy.onclick = async () => {
-                if (await copyShareUrl(data.url)) {
-                  shareCopy.textContent = '已复制 ✓'
-                  window.setTimeout(() => { shareCopy.textContent = '复制链接' }, 1500)
-                  /* 备注：链接里的 token 是进程级——软件重启即换新，旧链接
-                     打不开；二维码同源同限，届时重新复制 / 扫码即可。 */
-                  showToast('链接已复制——token 在软件重启后失效，届时请重新复制或扫码')
-                } else shareStatus.textContent = '复制失败——请改用手机扫码'
-              }
+              shareData = data
+              shareNetwork = network
+              renderShare()
             } catch (error) {
               if (seq !== shareReqSeq) return
               shareStatus.textContent = '生成失败：' + String(error?.message ?? error)

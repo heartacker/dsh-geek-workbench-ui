@@ -224,6 +224,12 @@ sequenceDiagram
    URL 经 `ctx.connection.authenticatedUrl()` 对 `http://<网络IP>:<端口>`
    签发进程 token。配套：profile `connection` 行 `trustedHosts` 放行该
    Host 头、`webserver` 行固定端口（见「手机访问网络配置」节）。
+   稳定收藏：面板默认「⭐ 稳定收藏」模式——二维码 / 链接指向免认证
+   跳板 `/titlebar-tools/mobile-entry?key=…`（钥匙持久化于同一配置文件的
+   mobileKey 键，重启不变；进程 token 由宿主半在跳转瞬间现取并以相对
+   路径 302）。手机收藏该链接，软件重启后依然有效，免重新扫码 / 复制；
+   「重置钥匙」即时吊销全部旧收藏链接。临时分享用「⏱ 临时 token」
+   模式（重启即失效）。
 
 7. **输入历史（↑↓ 翻页）**：输入框内 ↑↓ 默认移动光标（视觉行，折行正确）；
      到第一行再 ↑ = 上一条已发消息（光标落行首），到最后一行再 ↓ =
