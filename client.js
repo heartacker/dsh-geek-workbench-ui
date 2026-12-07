@@ -2417,6 +2417,40 @@
           /* 轮次属主 key（data-conversation-session）：面板可见时对比它，
              换会话即自动重渲染大纲列表（此前需手动点刷新或重开面板）。 */
           let outlineSessionKey = undefined
+          /* 换会话稳态追渲染：官方切会话分两步——先原地翻
+             data-conversation-session 属主属性，Views 再异步回放历史行
+             （openState=loading 阶段）。属主 key 消费那一刻 DOM 里往往
+             还没有行，首渲染常是空 / 全置灰列表，行落地后 key 已不变，
+             旧逻辑就此卡死不刷新。这里在换会话 / 开面板后开一个短稳态
+             窗口：窗口内随 body 变更对「行签名」（属主 + 轮次号序列），
+             真有新行落地才重建列表——流式文本不进签名，稳态零成本。 */
+          let outlineSettleTimers = []
+          let outlineSettleUntil = 0
+          let outlineRenderedSig = null
+          const outlineTurnSignature = () => {
+            try {
+              const parts = []
+              for (const el of document.querySelectorAll('[data-chat-turn]')) {
+                parts.push(el.getAttribute('data-chat-turn') ?? '')
+              }
+              return (outlineSessionKey ?? '') + '|' + parts.join(',')
+            } catch { return null }
+          }
+          const renderOutlineIfChanged = () => {
+            if (outlinePanel.hidden) return
+            if (outlineTurnSignature() === outlineRenderedSig) return
+            renderOutlinePanel()
+          }
+          const scheduleOutlineSettle = () => {
+            for (const t of outlineSettleTimers) clearTimeout(t)
+            outlineSettleTimers = []
+            outlineSettleUntil = Date.now() + 10000
+            /* 兜底节拍：窗口内的 body 变更观察器本就逐帧对签名，定时器只
+               兜「行到了但观察器没被唤醒」的边角（长会话慢回放也接得住）。 */
+            for (const delay of [600, 2000, 5000, 9000]) {
+              outlineSettleTimers.push(window.setTimeout(renderOutlineIfChanged, delay))
+            }
+          }
           const syncOutlineChat = () => {
             outlineChatQueued = false
             const scrollEl = document.querySelector('[data-conversation-scroll]')
@@ -2443,14 +2477,19 @@
             }
             /* 会话切换自刷新：本函数本就随 body 变更 rAF 合并运行，key 对比
                保证只在真正换会话时走一次 renderOutlinePanel，稳态零成本。
-               过滤状态一并清空——新会话不该继承旧会话的过滤词。 */
+               过滤状态一并清空——新会话不该继承旧会话的过滤词。
+               新会话的历史行是异步回放的：首渲染常赶在行落地之前，随开
+               稳态追渲染窗口（见 scheduleOutlineSettle）接住后续行。 */
             if (on && !outlinePanel.hidden
               && (document.querySelector('[data-conversation-content]')
                 ?.getAttribute('data-conversation-session') ?? '') !== outlineSessionKey) {
               resetOutlineFilter()
               renderOutlinePanel()
+              scheduleOutlineSettle()
             } else if (!on) {
               outlineSessionKey = undefined
+            } else if (!outlinePanel.hidden && Date.now() < outlineSettleUntil) {
+              renderOutlineIfChanged()
             }
             if (on === outlineChatOn) return
             outlineChatOn = on
@@ -2462,7 +2501,14 @@
             outlineChatQueued = true
             requestAnimationFrame(syncOutlineChat)
           })
-          outlineRouteObserver.observe(document.body, { childList: true, subtree: true })
+          /* childList 之外再盯 data-conversation-session 属性本身：官方切会话
+             是 React 原地改属性（不换节点），两个无行会话互切时可以没有
+             任何结构变更——只看 childList 会漏掉这次换会话。attributeFilter
+             收窄到唯一属性，属性观察零噪音，仍走同一 rAF 合并。 */
+          outlineRouteObserver.observe(document.body, {
+            childList: true, subtree: true,
+            attributes: true, attributeFilter: ['data-conversation-session'],
+          })
           syncOutlineChat()
           /* 官方 turnOutline 投影（dsh-session-turn-outline 宿主全量计算）：
              每轮 {turn, seq, prompt, response}、升序，含未加载进 DOM 的旧轮。
@@ -2683,6 +2729,9 @@
               empty.textContent = groups.length === 0 ? '当前会话暂无轮次' : '无匹配轮次'
               listEl.appendChild(empty)
             }
+            /* 记录本次渲染的行签名：稳态追渲染窗口靠它去重，避免无新行时
+               反复重建列表（见 renderOutlineIfChanged）。 */
+            outlineRenderedSig = outlineTurnSignature()
           }
           outlinePanel.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话大纲</span><button type="button" class="mclear" title="收起（Esc）">«</button></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
           const outlineInput = outlinePanel.querySelector('input')
@@ -2774,7 +2823,9 @@
             if (outlinePeek && !outlinePinned) { outlineToggleBtn.textContent = '常驻'; outlineToggleBtn.title = '固定为常驻面板' }
             else { outlineToggleBtn.textContent = '«'; outlineToggleBtn.title = '收起（Esc）' }
             outlineToggleBtn.toggleAttribute('data-pin', outlinePeek && !outlinePinned)
-            if (visible) { trackOutlinePlace(); renderOutlinePanel() }
+            /* 开面板即开稳态窗口：此刻会话历史若仍在回放（切话题后立刻
+               开面板），行落地后由追渲染接住，不再停在空列表。 */
+            if (visible) { trackOutlinePlace(); renderOutlinePanel(); scheduleOutlineSettle() }
             /* 关闭即清过滤：下次打开（无论速览还是常驻）都是干净的一问一答。 */
             else resetOutlineFilter()
           }
@@ -3303,6 +3354,8 @@
             closeModal()
             clearTimeout(outlinePeekTimer)
             clearTimeout(outlineLeaveTimer)
+            for (const t of outlineSettleTimers) clearTimeout(t)
+            outlineSettleTimers = []
             try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
             try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect(); outlineRouteObserver.disconnect() } catch { /* 忽略 */ }
             try { stopOutlineProj() } catch { /* 已退订 */ }
