@@ -46,7 +46,8 @@
     let editingId = null
     let remoteHost = null /* 桌面壳内嵌层宿主（单实例叠放多 webview，见「桌面壳内嵌」节） */
     const remoteSessions = new Map() /* origin -> { origin, url, label, bridge, lease, pane, web, busy, err, unsubscribe, lastPingMs } */
-    let activeOrigin = null /* 当前前景会话的 origin（null = 已切回本机） */
+    let activeOrigin = null /* 当前前景会话的 origin（null = 已缩小到后台或在本机） */
+    let lastActiveOrigin = null /* 最近一次前景会话 origin，供最小化恢复用 */
     const pendingOrigins = new Set() /* 防并发重复 acquire 同一 origin */
     let remoteDeckSeq = 0 /* 全清代次：acquire 异步期间若 closeAllRemotes 则让位 */
     let backdropEl = null /* 面板模态背板：内嵌层之上、面板之下 */
@@ -334,7 +335,7 @@
         backdropEl.style.left = '0'
         backdropEl.style.width = '100vw'
         backdropEl.style.height = '100vh'
-        backdropEl.style.zIndex = '1146'
+        backdropEl.style.zIndex = '1149'
         document.body.appendChild(backdropEl)
       } else if (!need && backdropEl !== null) {
         try { backdropEl.remove() } catch { /* 忽略 */ }
@@ -436,6 +437,9 @@
         if (!moved) {
           if (dx * dx + dy * dy < 16) return /* 4px 内仍当点按 */
           moved = true
+          if (typeof remoteHost?.closeQmenu === 'function') {
+            try { remoteHost.closeQmenu() } catch { /* 忽略 */ }
+          }
           /* 越阈 = 确认拖动：此刻才抓捕获（拖出胶囊范围也跟手）。 */
           try { pill.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
           pill.style.transform = 'none' /* 首次越阈：摘居中，换显式坐标拖 */
@@ -490,6 +494,7 @@
         chip.hidden = true
         return
       }
+      const wasHidden = chip.hidden
       const { lvl, cls, text } = pingMeta(session.lastPingMs)
       const host = parseHttpUrl(session.url)?.host ?? session.origin
       chip.hidden = false
@@ -500,6 +505,7 @@
         ? L('连不上 ' + host + '（信号 0/4）', 'Cannot reach ' + host + ' (signal 0/4)')
         : L('到 ' + host + ' 延迟 ' + text + ' · 信号 ' + String(lvl) + '/4（约每 5 秒重测）',
           'Latency to ' + host + ': ' + text + ' · signal ' + String(lvl) + '/4 (every ~5s)')
+      if (wasHidden) reclampPill(remoteHost.pill)
     }
 
     const syncActivePing = () => {
@@ -550,7 +556,7 @@
       void round()
     }
 
-    const hideRemoteHost = () => {
+    const minimizeRemote = () => {
       if (remoteHost === null) return
       if (typeof remoteHost.closeQmenu === 'function') {
         try { remoteHost.closeQmenu() } catch { /* 忽略 */ }
@@ -559,10 +565,25 @@
         try { remoteHost.stopPing() } catch { /* 忽略 */ }
         remoteHost.stopPing = null
       }
+      if (activeOrigin !== null) lastActiveOrigin = activeOrigin
       activeOrigin = null
       remoteHost.visible = false
+      remoteHost.pingEl.hidden = true
+      for (const s of remoteSessions.values()) {
+        s.pane.style.left = '-200vw'
+        s.pane.style.visibility = 'hidden'
+        s.pane.style.pointerEvents = 'none'
+        s.pane.style.zIndex = '0'
+      }
+      remoteHost.layer.style.left = '-200vw'
       remoteHost.layer.style.visibility = 'hidden'
       remoteHost.layer.style.pointerEvents = 'none'
+      remoteHost.pill.setAttribute('data-minimized', '1')
+      remoteHost.foldBtn.textContent = '▴'
+      remoteHost.foldBtn.title = L('恢复远程视图', 'Restore remote view')
+      remoteHost.goBtn.textContent = L('退出远程', 'Exit remote')
+      remoteHost.goBtn.title = L('断开全部远程连接并关闭工具条', 'Disconnect all remotes and close toolbar')
+      renderRemoteTabs()
       syncRemoteButtonBadge()
       syncPanelBackdrop()
     }
@@ -571,6 +592,7 @@
       const host = remoteHost
       remoteHost = null
       activeOrigin = null
+      lastActiveOrigin = null
       if (host !== null) {
         if (typeof host.closeQmenu === 'function') {
           try { host.closeQmenu() } catch { /* 忽略 */ }
@@ -579,6 +601,7 @@
           try { host.stopPing() } catch { /* 忽略 */ }
         }
         try { host.layer.remove() } catch { /* 忽略 */ }
+        try { host.pill.remove() } catch { /* 忽略 */ }
       }
       syncRemoteButtonBadge()
       syncPanelBackdrop()
@@ -621,15 +644,24 @@
         try { remoteHost.closeQmenu() } catch { /* 忽略 */ }
       }
       activeOrigin = origin
+      lastActiveOrigin = origin
       remoteHost.visible = true
+      remoteHost.layer.style.left = '0'
       remoteHost.layer.style.visibility = 'visible'
       remoteHost.layer.style.pointerEvents = 'auto'
       for (const s of remoteSessions.values()) {
         const on = s.origin === origin
+        s.pane.style.left = on ? '0' : '-200vw'
         s.pane.style.visibility = on ? 'visible' : 'hidden'
         s.pane.style.pointerEvents = on ? 'auto' : 'none'
         s.pane.style.zIndex = on ? '1' : '0'
       }
+      remoteHost.pill.removeAttribute('data-minimized')
+      remoteHost.foldBtn.textContent = '—'
+      remoteHost.foldBtn.title = L('缩小到后台（远程继续运行，回到本机工作）',
+        'Minimize to background (keep remotes running, work locally)')
+      remoteHost.goBtn.textContent = L('返回本机', 'Local')
+      remoteHost.goBtn.title = L('断开远程连接并返回本机', 'Disconnect remotes and return to local')
       renderRemoteTabs()
       syncRemoteButtonBadge()
       syncPanelBackdrop()
@@ -651,6 +683,7 @@
       const session = remoteSessions.get(origin)
       if (session === undefined) return
       remoteSessions.delete(origin)
+      if (lastActiveOrigin === origin) lastActiveOrigin = null
       releaseSessionResources(session)
       if (remoteSessions.size === 0) {
         destroyRemoteHost()
@@ -688,9 +721,17 @@
       const host = remoteHost
       const veil = document.createElement('div')
       veil.className = 'dsh-ss-qveil'
+      veil.style.position = 'fixed'
+      veil.style.top = '0'
+      veil.style.left = '0'
+      veil.style.right = '0'
+      veil.style.bottom = '0'
+      veil.style.zIndex = '1147'
       const menu = document.createElement('div')
       menu.className = 'dsh-ss-qmenu'
       menu.setAttribute('role', 'menu')
+      menu.style.position = 'fixed'
+      menu.style.zIndex = '1148'
       const close = () => {
         veil.remove(); menu.remove()
         document.removeEventListener('keydown', onKey, true)
@@ -774,7 +815,7 @@
         menu.style.top = top + 'px'
         menu.style.left = left + 'px'
       }
-      host.layer.append(veil, menu)
+      document.body.append(veil, menu)
       place()
       void (async () => {
         let list = currentList
@@ -801,7 +842,10 @@
           addr.className = 'a'
           addr.textContent = parseHttpUrl(server.url)?.host ?? server.url
           row.append(lbl, addr)
-          row.addEventListener('click', () => { close(); void navigateTo(server.id, server.label) })
+          row.addEventListener('click', () => {
+            close()
+            navigateTo(server.id, server.label).catch((error) => { toast(String(error?.message ?? error)) })
+          })
           menu.insertBefore(row, anchorFoot)
         }
         place()
@@ -816,7 +860,7 @@
          deck 吃满剩余高度，每个会话的 pane 在 deck 内绝对叠放。 */
       layer.style.position = 'fixed'
       layer.style.top = '0'
-      layer.style.left = '0'
+      layer.style.left = '-200vw'
       layer.style.width = '100vw'
       layer.style.height = '100vh'
       layer.style.zIndex = '1145'
@@ -846,15 +890,15 @@
       drag.style.zIndex = '1'
       drag.style.setProperty('-webkit-app-region', 'drag')
 
-      /* 共享悬浮工具条：抓手 + 信号延迟 + 多会话标签 + 返回本机 + 快切 + 收起。 */
+      /* 共享悬浮工具条（挂在 body 上）：缩小 webview 后仍留在桌面上，随时一点恢复或切换。 */
       const pill = document.createElement('div')
       pill.className = 'dsh-ss-rpill'
       pill.setAttribute('role', 'status')
-      pill.style.position = 'absolute'
+      pill.style.position = 'fixed'
       pill.style.top = '7px'
       pill.style.left = '50%'
       pill.style.transform = 'translateX(-50%)'
-      pill.style.zIndex = '2'
+      pill.style.zIndex = '1146'
 
       const grip = document.createElement('span')
       grip.className = 'grip'
@@ -875,8 +919,7 @@
       goBtn.type = 'button'
       goBtn.className = 'go'
       goBtn.textContent = L('返回本机', 'Local')
-      goBtn.title = L('返回本机界面（已打开的远程连接在后台保持存活）',
-        'Return to local view (remote sessions stay alive in background)')
+      goBtn.title = L('断开远程连接并返回本机', 'Disconnect remotes and return to local')
 
       const swapBtn = document.createElement('button')
       swapBtn.type = 'button'
@@ -887,12 +930,13 @@
       const foldBtn = document.createElement('button')
       foldBtn.type = 'button'
       foldBtn.className = 'fold'
-      foldBtn.textContent = '«'
-      foldBtn.title = L('收起工具条（不返回本机，远程页继续在跑）', 'Collapse the toolbar (stays connected)')
+      foldBtn.textContent = '—'
+      foldBtn.title = L('缩小到后台（远程继续运行，回到本机工作）',
+        'Minimize to background (keep remotes running, work locally)')
 
       pill.append(grip, pingEl, tabsEl, goBtn, swapBtn, foldBtn)
-      layer.append(deck, drag, pill)
-      document.body.appendChild(layer)
+      layer.append(deck, drag)
+      document.body.append(layer, pill)
 
       makePillDraggable(pill)
       placePill(pill, readPillPos())
@@ -903,18 +947,17 @@
       }
       remoteHost = host
 
-      goBtn.addEventListener('click', hideRemoteHost)
+      goBtn.addEventListener('click', closeAllRemotes)
       swapBtn.addEventListener('click', () => { toggleQmenu(swapBtn) })
       foldBtn.addEventListener('click', () => {
-        if (typeof host.closeQmenu === 'function') {
-          try { host.closeQmenu() } catch { /* 忽略 */ }
+        if (isRemoteVisible()) {
+          minimizeRemote()
+        } else {
+          const target = (lastActiveOrigin !== null && remoteSessions.has(lastActiveOrigin))
+            ? lastActiveOrigin
+            : Array.from(remoteSessions.keys())[0]
+          if (target !== undefined) activateSession(target)
         }
-        const collapsed = pill.toggleAttribute('data-collapsed')
-        foldBtn.textContent = collapsed ? '»' : '«'
-        foldBtn.title = collapsed
-          ? L('展开工具条', 'Expand the toolbar')
-          : L('收起工具条（不返回本机，远程页继续在跑）', 'Collapse the toolbar (stays connected)')
-        reclampPill(pill)
       })
       return host
     }
@@ -950,9 +993,9 @@
       pane.className = 'dsh-ss-pane'
       pane.style.position = 'absolute'
       pane.style.top = '0'
-      pane.style.left = '0'
-      pane.style.right = '0'
-      pane.style.bottom = '0'
+      pane.style.left = '-200vw'
+      pane.style.width = '100%'
+      pane.style.height = '100%'
       pane.style.display = 'flex'
       pane.style.flexDirection = 'column'
       pane.style.visibility = 'hidden'
@@ -1167,7 +1210,7 @@
         if (desktopBridge() !== null) {
           /* 桌面壳：「本机」行语义 = 回家——内嵌中点击切回本机（远程会话后台保活），
              否则提示已在本机。 */
-          if (isRemoteVisible()) { hideRemoteHost(); closeHost(); return }
+          if (isRemoteVisible()) { minimizeRemote(); closeHost(); return }
           toast(L('已在本机（当前实例）', 'Already on this instance'))
           return
         }

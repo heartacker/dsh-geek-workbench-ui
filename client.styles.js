@@ -985,7 +985,7 @@
       '  border: 0.5px solid var(--dsw-alias-border-l3);',
       '}',
       '.dsh-ss-rpill {',
-      '  position: absolute; top: 7px; left: 50%; transform: translateX(-50%);',
+      '  position: fixed; top: 7px; left: 50%; transform: translateX(-50%); z-index: 1146;',
       '  display: flex; align-items: center; gap: 2px;',
       '  padding: 3px 4px 3px 6px; border-radius: 14px;',
       '  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base));',
@@ -1072,12 +1072,11 @@
       '  font-size: 14px; line-height: 1; cursor: default; flex: 0 0 auto;',
       '}',
       '.dsh-ss-rpill .fold:hover { background: var(--dsh-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
-      '.dsh-ss-rpill[data-collapsed] { border-radius: 50%; padding: 3px; }',
-      '.dsh-ss-rpill[data-collapsed] .grip, .dsh-ss-rpill[data-collapsed] .ping,',
-      '.dsh-ss-rpill[data-collapsed] .tabs, .dsh-ss-rpill[data-collapsed] .go,',
-      '.dsh-ss-rpill[data-collapsed] .swap { display: none; }',
+      '.dsh-ss-rpill[data-minimized] { opacity: 0.92; }',
+      '.dsh-ss-rpill[data-minimized]:hover { opacity: 1; }',
+      '.dsh-ss-rpill[data-minimized] .ping { display: none; }',
       '.dsh-ss-qmenu {',
-      '  position: absolute; z-index: 3; min-width: 230px; max-width: 360px;',
+      '  position: fixed; z-index: 1148; min-width: 230px; max-width: 360px;',
       '  padding: 4px; border-radius: 10px;',
       '  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base));',
       '  border: 0.5px solid var(--dsw-alias-border-l3);',
@@ -1105,10 +1104,10 @@
       '}',
       '.dsh-ss-qmenu .qx:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }',
       '.dsh-ss-qmenu .qfoot { border-top: 0.5px solid var(--dsw-alias-border-l3); margin-top: 2px; }',
-      '.dsh-ss-qveil { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 1; }',
+      '.dsh-ss-qveil { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 1147; }',
       /* 面板开在内嵌层之上时的模态背板：接住 webview 区域的点击，
          让「面板外点击关闭」照常工作。 */
-      '.dsh-ss-rbackdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1146; }',
+      '.dsh-ss-rbackdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1149; }',
     ].join('\n')
     return { CSS }
   },
