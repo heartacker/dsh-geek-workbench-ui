@@ -2,14 +2,19 @@
   id: 'dsh-geek-workbench-ui/client.snippets.js',
   factory(require) {
     /* ================== Prompt 片段库（snippets）==================
-       常用 Prompt 存 localStorage（dsh-ctb-snippets），三层入口：
+       常用 Prompt 存 localStorage（dsh-ctb-snippets），四层入口：
        1. 输入框工具行内嵌触发（conversation.input.right 槽位——
           官方 composer 工具行、模型选择器左边）：点击弹出锚定速选
           浮层（搜索 + 列表 + Enter 插入），不离开输入上下文，
           插完焦点回输入框；
        2. Ctrl+Shift+K / ☰ 菜单 / 命令面板 → 管理模态（搜 / 增 / 删 /
           插入），即原 client.js 的 openSnippetModal 平移而来；
-       3. 浮层与模态均为 vanilla DOM：浮层必须挂 document.body——
+       3. 官方斜杠菜单：输入框打 / 呼出的官方候选菜单（指令 / 技能 /
+          @ 引用同款）多出「片段」分组——经 ctx.inputTriggers.
+          registerSource 注册第四个 '/' 源，↑↓ / Enter / Esc / IME
+          仲裁全归官方机器，onPick 返回 { text } 由官方输入机把
+          /词元 原位替换为片段正文（见文末「官方斜杠菜单源」一节）；
+       4. 浮层与模态均为 vanilla DOM：浮层必须挂 document.body——
           composer 自带变换包含（transform/contain），fixed 层不传送
           出去会被裁剪（官方槽位说明原文如此）；触发按钮是官方
           React 槽位件（require('react')，与 chat-fold 同套路）。
@@ -481,6 +486,66 @@
       input.focus()
     }
 
+    /* ---- 官方斜杠菜单源（ctx.inputTriggers.registerSource）----
+       官方输入框自带 / 触发管线（指令 / 技能 / @ 引用分组）：光标处
+       活跃的 / 词元驱动候选菜单，↑↓ 跨组高亮、Enter / Tab 选中、Esc
+       关闭、IME 组合态全放行——输入历史的 composerMenuOpen 让路
+       逻辑即为它让位。这里把片段库注册成第四个 '/' 源：
+       - candidates：标题 + 内容预览行，过滤走 snFilter（拼音全拼 /
+         首字母 / 原文，与速选浮层 / 模态同款匹配器）；
+       - onPick 返回 { text }：官方输入机按 pick 时的 span（词元起点
+         → 光标 + draftRev CAS 防并发覆盖）把 /词元 原位替换为片段
+         正文——不碰 Lexical、不发 DOM 事件，草稿保存钩子照常收到
+         input；
+       - 不实现 matchSpace / matchEnter / lexicon：不参与空格 / 回车
+         仲裁与正文词元装饰，官方指令流程零影响；
+       - 优雅降级：老运行时无 inputTriggers 服务（或无 ctx.inject）
+         则整块跳过，按钮浮层 / 模态两条既有入口不受影响。 */
+    let snSlashOff = null
+    /* 注册态同步：开关开 = 注册（幂等重建），关 / 卸载 = 注销。
+       服务重启（ctx.inject 重跑）传入新实例，先注销旧源再登记。 */
+    const snSyncSlash = (it) => {
+      if (snSlashOff !== null) { try { snSlashOff() } catch { /* 忽略 */ } snSlashOff = null }
+      if (it !== null && snFeatOn()) {
+        try { snSlashOff = it.registerSource(snSlashSource()) } catch { /* 重名等异常：保持未注册，开关再触发重试 */ snSlashOff = null }
+      }
+    }
+    /* 菜单行图标：与触发按钮同款笔记本 glyph（官方菜单以
+       <icon size={14} /> 渲染，官方 React 与 require('react') 同实例）。 */
+    const SnipMenuIcon = (props) => h('svg', {
+      width: props?.size ?? 14, height: props?.size ?? 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true',
+    },
+      h('path', {
+        d: 'M5.5 2.5h5M4.2 2.5h-.2A1.5 1.5 0 0 0 2.5 4v8.5A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5V4a1.5 1.5 0 0 0-1.5-1.5h-.2',
+        stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      }),
+      h('path', { d: 'M5.5 7h5M5.5 10h3.5', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round' }))
+    const snSlashSource = () => ({
+      trigger: '/',
+      /* 名即分组标题：slash.menu 字典对未知 key 原样回显（注册表单一
+         占有者制，第三方无法往该命名空间补 key），与插件全中文 UI
+         一致；optionId / 精确匹配键均以此名标识。 */
+      name: '片段',
+      /* 排在官方分组之后（command 0 / skill 2），用户内容殿后。 */
+      order: 10,
+      async candidates(_session, req) {
+        const q = String(req?.query ?? '').trim()
+        const list = loadSnippets()
+        const rows = q === '' ? list : list.filter(s => snFilter(s.title + ' ' + s.text, q))
+        return rows.map(s => ({
+          name: s.title,
+          description: s.text,
+          /* 不透明 pick 载荷：标题可重名不能当键，正文经 value 取回。 */
+          value: s.text,
+          icon: SnipMenuIcon,
+        }))
+      },
+      onPick(pick) {
+        const text = pick?.candidate?.value
+        return typeof text === 'string' ? { text } : undefined
+      },
+    })
+
     return {
       init(ctx, settings) {
         snSettings = settings ?? null
@@ -492,6 +557,24 @@
           id: 'snippets',
           order: 10,
         }, SnippetTrigger))
+        /* 斜杠源挂载：ctx.inject 等官方 inputTriggers 服务（回调即
+           插件体，服务重启自动卸了重跑；返回的清理函数在卸载时注销
+           源）。服务缺席（老运行时）则回调永不执行，静默无斜杠集成。
+           不往 package.json 的 dsh.client.inject 声明包依赖边——
+           那会把「缺包」升级成整插件装载失败，违背本模块优雅降级。 */
+        try {
+          ctx.inject(['inputTriggers'], (scope) => {
+            const it = scope.inputTriggers
+            if (it === undefined || typeof it.registerSource !== 'function') return undefined
+            snSyncSlash(it)
+            /* 功能开关即时联动：关 = 注销源，开 = 重新注册。 */
+            const off = snSettings === null ? null : snSettings.subscribe(() => snSyncSlash(it))
+            return () => {
+              if (off !== null) { try { off() } catch { /* 忽略 */ } }
+              snSyncSlash(null)
+            }
+          })
+        } catch { /* 老运行时无 ctx.inject / inputTriggers：无斜杠集成 */ }
       },
       /* client.js 的 matchQuery 定义在 effect 闭包里，运行期注入。 */
       bindMatcher(fn) { snMatcher = typeof fn === 'function' ? fn : null },
