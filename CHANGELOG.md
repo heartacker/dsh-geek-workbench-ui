@@ -3,6 +3,53 @@
 本项目所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.21.0] - 2026-12-08
+
+### 新增
+
+- **远程工作台四件套**（连接中心 / 远程 webview，对方未更新插件也生效）：
+  - **WCO 避让救回通知按钮**：Windows 桌面壳打开远程实例时 URL hash 携带
+    `#dsh-wco=1`（sessionStorage 跨重载保持），外层 `insertCSS` +
+    `data-ctb-wco-inset` 双保险兜底——远程顶栏让出外层窗口 `— □ ×` 的
+    148px，U0001F514 通知中心不再被原生窗口按钮盖住；顶部拖拽条 10px 收窄至 5px；
+  - **本机 → 远程单向设置同步**：统一偏好 Schema（client.prefs.js，白名单
+    10 项偏好 + 主题，严格排除会话队列 / 草稿 / 输入历史 / 胶囊坐标）；
+    首次连接自动播种，⇄ 菜单「同步本机设置到此远程」可强制推送
+    （新版本热生效、老版本刷新一次），永不回写本机存储；
+  - **后台远程角标穿透**：外层每 3.5 秒只读采样远程 webview 的待交互 /
+    未读 / 运行计数（老版本走 DOM 兜底），悬浮胶囊远程 Tab 与 ⇄ 快切
+    行显示橙 / 绿 / 蓝状态点，U0001F310 连接中心按钮同步；后台远程新增
+    待交互或任务跑完时触发系统通知，点击直达该远程；
+  - **远程 Tab 条对齐兜底**：修复远程页折叠按钮左侧「工作区 ▾」不贴齐
+    侧栏右缘——对齐脚本改为 dom-ready / did-finish-load 幂等注入（修复
+    did-navigate 早于 DOM 就绪触发导致的一次都没装上），远程跑老版本
+    插件时由只读 ResizeObserver + MutationObserver 定位自愈并抗覆写。
+- **设置中心导出 / 导入**：偏好一键导出 `dsh-workbench-prefs.json`、
+  导入即时生效（replace 语义，不触碰会话状态）。
+- **GitHub Actions 自动发版**：推 `v*` 标签 → 版本校验 → npm test →
+  OIDC Trusted Publishing 发布（--provenance）→ 从 CHANGELOG 提取对应
+  条目生成 GitHub Release（需在 npm 包后台绑定 GitHub 仓库一次）。
+
+### 变更
+
+- **拆瘦 client.js（净减约 900 行）**：Tab 条排布纯函数
+  （client.tabs.js：reconcileQueues / groupByWorkspace / computeFrontFold /
+  computeTabsLeft）、对话大纲（client.outline.js）、输入历史与草稿
+  （client.history.js）独立成 chunk；Tab 条左缘改为稳定贴齐侧栏右缘——
+  先挂载后测量、水合零宽不锁死、wsButton ResizeObserver +
+  workspaces.list 到达联动重排，并暴露 `window.__dshCtbPlaceTabs`。
+- **侧栏状态圈选择器抗打包哈希**：`.wnFoaW_*` 改为
+  `[class*="_sessionRow"]` 等结构子串选择器，官方前端重新打包不再失效。
+- **设置 / 聊天宽度模块支持 reload() 热重载**：偏好导入与远程同步后
+  即时生效，无需刷新。
+
+### 安全
+
+- **mobile-entry 跳板限流**：内存级按 IP 失败退避（连续错钥匙返回
+  429 + Retry-After），配合既有恒时比较；
+- **敏感状态文件权限**：`~/.dsh/titlebar-tools-web.json` 与
+  `server-switcher.json` 写入显式指定 0o600。
+
 ## [1.20.0] - 2026-12-08
 
 ### 新增

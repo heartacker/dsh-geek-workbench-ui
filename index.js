@@ -39,11 +39,11 @@
  *   清单 CRUD / token 解析 / 预检 / 导出，实现与说明见 serverswitch.js。
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import qrcode from './qrcode-vendor.cjs'
 import { apply as applyServerSwitcher } from './serverswitch.js'
 
@@ -135,14 +135,70 @@ function keyMatches(provided, expected) {
   return timingSafeEqual(a, b)
 }
 
-/** 只改一个字段、保留其余配置（networks / port 等）原样写回。 */
+/** 只改一个字段、保留其余配置（networks / port 等）原样写回（仅属主可读写）。 */
 function writeStateField(field, value) {
   let loaded = {}
   try { loaded = readState() ?? {} } catch { loaded = {} }
   loaded[field] = value
   try {
-    writeFileSync(STATE_FILE, JSON.stringify(loaded, null, 2), 'utf8')
+    mkdirSync(dirname(STATE_FILE), { recursive: true })
+    writeFileSync(STATE_FILE, JSON.stringify(loaded, null, 2), { encoding: 'utf8', mode: 0o600 })
   } catch { /* 只读环境：钥匙仅存内存，重启后重新生成 */ }
+}
+
+/** 轻量内存限流器：防 mobile-entry 错钥匙暴力探测，锁定期满自动解除且总键数有界。 */
+export function createRateLimiter({
+  maxFailures = 10,
+  windowMs = 60_000,
+  lockMs = 5 * 60_000,
+  maxKeys = 256,
+  now = Date.now,
+} = {}) {
+  const entries = new Map()
+  const prune = (ts) => {
+    for (const [k, v] of entries) {
+      if (v.lockedUntil <= ts && ts - v.firstAt > windowMs) entries.delete(k)
+    }
+    while (entries.size >= maxKeys) {
+      const oldest = entries.keys().next().value
+      if (oldest === undefined) break
+      entries.delete(oldest)
+    }
+  }
+  const isBlocked = (key) => {
+    const k = String(key ?? 'unknown')
+    const ts = now()
+    const entry = entries.get(k)
+    if (entry !== undefined && entry.lockedUntil > ts) {
+      return { blocked: true, retryAfterSec: Math.max(1, Math.ceil((entry.lockedUntil - ts) / 1000)) }
+    }
+    return { blocked: false, retryAfterSec: 0 }
+  }
+  const recordFailure = (key) => {
+    const k = String(key ?? 'unknown')
+    const ts = now()
+    let entry = entries.get(k)
+    if (entry === undefined) {
+      if (entries.size >= maxKeys) prune(ts)
+      entry = { count: 0, firstAt: ts, lockedUntil: 0 }
+      entries.set(k, entry)
+    } else if (entry.lockedUntil > 0 && entry.lockedUntil <= ts) {
+      entry.count = 0
+      entry.firstAt = ts
+      entry.lockedUntil = 0
+    } else if (ts - entry.firstAt > windowMs) {
+      entry.count = 0
+      entry.firstAt = ts
+    }
+    entry.count += 1
+    if (entry.count >= maxFailures) {
+      entry.lockedUntil = ts + lockMs
+    }
+    return isBlocked(k)
+  }
+  const reset = (key) => { entries.delete(String(key ?? 'unknown')) }
+  const size = () => entries.size
+  return { isBlocked, recordFailure, reset, size }
 }
 
 /** 首次访问生成 43 字符 base64url 钥匙并落盘；已有则原样返回。 */
@@ -450,21 +506,34 @@ export function apply(ctx) {
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
 
-  /* 路由 2.5：稳定收藏跳板（免认证——钥匙即凭据，见文件头注）。 */
+  /* 路由 2.5：稳定收藏跳板（免认证——钥匙即凭据，含按来源 IP 失败限流，见文件头注）。 */
+  const mobileEntryLimiter = createRateLimiter()
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/mobile-entry',
     handler: (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; res.end(); return }
+      const clientIp = normalizeLocalAddress(req.socket?.remoteAddress) ?? 'unknown'
+      const gate = mobileEntryLimiter.isBlocked(clientIp)
+      if (gate.blocked) {
+        res.statusCode = 429
+        res.setHeader('retry-after', String(gate.retryAfterSec))
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end('too many attempts')
+        return
+      }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
       const expected = readState()?.mobileKey
       if (typeof expected !== 'string' || !keyMatches(query.get('key') ?? '', expected)) {
+        mobileEntryLimiter.recordFailure(clientIp)
         res.statusCode = 403
         res.setHeader('content-type', 'text/plain; charset=utf-8')
         res.setHeader('cache-control', 'no-store')
         res.end('invalid key')
         return
       }
+      mobileEntryLimiter.reset(clientIp)
       /* 相对化 302：authenticatedUrl(base) = base + /?token=…，剥掉 base
          让手机浏览器按自己拨打的地址解析——转发器已把 Host 规范化为回环，
          这里无从得知也无需得知手机侧地址。 */

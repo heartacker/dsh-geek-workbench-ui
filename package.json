@@ -1,6 +1,6 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、服务器切换、侧栏细节",
   "type": "module",
   "license": "MIT",
@@ -41,6 +41,10 @@
     "./client.snippets": "./client.snippets.js",
     "./client.mobile": "./client.mobile.js",
     "./client.pinyin": "./client.pinyin.js",
+    "./client.prefs": "./client.prefs.js",
+    "./client.tabs": "./client.tabs.js",
+    "./client.outline": "./client.outline.js",
+    "./client.history": "./client.history.js",
     "./qrcode-vendor": "./qrcode-vendor.cjs",
     "./serverswitch": "./serverswitch.js",
     "./locale/*.json": "./locale/*.json",
@@ -60,6 +64,10 @@
     "client.snippets.js",
     "client.mobile.js",
     "client.pinyin.js",
+    "client.prefs.js",
+    "client.tabs.js",
+    "client.outline.js",
+    "client.history.js",
     "qrcode-vendor.cjs",
     "cordis.patch.yml",
     "locale/*.json",
@@ -70,12 +78,14 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.pinyin.js && node --check qrcode-vendor.cjs",
+    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.pinyin.js && node --check client.prefs.js && node --check client.tabs.js && node --check client.outline.js && node --check client.history.js && node --check qrcode-vendor.cjs",
     "test:forwarder": "node test/forwarder.mjs",
     "test:settings": "node test/settings.mjs",
     "test:serverswitch": "node test/serverswitch.mjs",
     "test:snippets": "node test/snippets.mjs",
-    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets"
+    "test:prefs": "node test/prefs.mjs",
+    "test:tabs": "node test/tabs.mjs",
+    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets && npm run test:prefs && npm run test:tabs"
   },
   "dsh": {
     "bundle": {

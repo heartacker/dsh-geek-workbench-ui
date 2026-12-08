@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { createForwarderServer, currentIpv4s, resolveNetworks, rewriteAuthorityHeaders } from '../index.js'
+import { createForwarderServer, createRateLimiter, currentIpv4s, resolveNetworks, rewriteAuthorityHeaders } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -170,6 +170,35 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   assert.equal(withOverrides.lan.ip, '10.1.1.227')
   assert.equal(withOverrides.offline, undefined)
   console.log('ok  resolveNetworks (全量网卡枚举 + 配置覆盖)')
+}
+
+/* ── 4. mobile-entry 限流器 ─────────────────────────────────────────── */
+{
+  let fakeNow = 1000
+  const limiter = createRateLimiter({ maxFailures: 3, windowMs: 1000, lockMs: 5000, maxKeys: 2, now: () => fakeNow })
+  assert.equal(limiter.isBlocked('10.0.0.2').blocked, false)
+  assert.equal(limiter.recordFailure('10.0.0.2').blocked, false)
+  assert.equal(limiter.recordFailure('10.0.0.2').blocked, false)
+  const locked = limiter.recordFailure('10.0.0.2')
+  assert.equal(locked.blocked, true)
+  assert.equal(locked.retryAfterSec, 5)
+  assert.equal(limiter.isBlocked('10.0.0.2').blocked, true)
+
+  /* 锁定期满后自动解除，新失败重新从 1 计数 */
+  fakeNow += 5001
+  assert.equal(limiter.isBlocked('10.0.0.2').blocked, false)
+  assert.equal(limiter.recordFailure('10.0.0.2').blocked, false)
+
+  /* 成功命中 reset 清理失败记录 */
+  limiter.reset('10.0.0.2')
+  assert.equal(limiter.size(), 0)
+
+  /* maxKeys 有界淘汰 */
+  limiter.recordFailure('10.0.0.1')
+  limiter.recordFailure('10.0.0.2')
+  limiter.recordFailure('10.0.0.3')
+  assert.ok(limiter.size() <= 2, '限流器键数不得超过 maxKeys')
+  console.log('ok  createRateLimiter')
 }
 
 console.log('全部通过')
