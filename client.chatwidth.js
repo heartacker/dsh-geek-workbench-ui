@@ -87,8 +87,15 @@
       cwListeners.add(listener)
       return () => { cwListeners.delete(listener) }
     }
+    function cwReload() {
+      cwCurrent = cwReadStored()
+      cwApplyStyles()
+      for (const listener of cwListeners) {
+        try { listener() } catch (_error) { /* 单个订阅者出错不阻塞其余 */ }
+      }
+    }
     /* 标题栏工具条/菜单的集成面：读 + 切 + 订阅。 */
-    window.__dshChatWidth = { setMode: cwSetMode, subscribe: cwSubscribe, activeMode: cwActiveMode, modes: CW_MODES }
+    window.__dshChatWidth = { setMode: cwSetMode, subscribe: cwSubscribe, reload: cwReload, activeMode: cwActiveMode, modes: CW_MODES }
     function cwNext(mode) {
       return CW_MODES[(CW_MODES.findIndex(entry => entry.id === mode.id) + 1) % CW_MODES.length]
     }

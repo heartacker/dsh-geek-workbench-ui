@@ -165,6 +165,10 @@
       for (const key of Object.values(LEGACY_KEYS)) lsDel(key)
       notify(null)
     }
+    const reload = () => {
+      disabled = new Set(readDisabled())
+      notify(null)
+    }
     const subscribe = (cb) => {
       listeners.add(cb)
       return () => { listeners.delete(cb) }
@@ -174,6 +178,6 @@
     const desc = (f) => f['desc' + (lang() === 'en' ? 'En' : 'Zh')]
     const groupLabel = (g) => g[lang()]
 
-    return { STORAGE_KEY, FEATURES, GROUPS, isEnabled, setEnabled, toggle, reset, subscribe, lang, label, desc, groupLabel }
+    return { STORAGE_KEY, FEATURES, GROUPS, isEnabled, setEnabled, toggle, reset, reload, subscribe, lang, label, desc, groupLabel }
   },
 })

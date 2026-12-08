@@ -149,4 +149,19 @@ const loadSettings = async () => {
   console.log('ok  reset')
 }
 
+/* ── 9. reload：外部写入 localStorage 后重读并广播 null ─────────── */
+{
+  store.clear()
+  const api = await loadSettings()
+  assert.equal(api.isEnabled('outline'), true)
+  const seen = []
+  api.subscribe((id) => seen.push(id))
+  store.set(api.STORAGE_KEY, JSON.stringify({ off: ['outline', 'chatwidth'] }))
+  api.reload()
+  assert.equal(api.isEnabled('outline'), false)
+  assert.equal(api.isEnabled('chatwidth'), false)
+  assert.deepEqual(seen, [null], 'reload 应以 null 广播全量刷新')
+  console.log('ok  reload')
+}
+
 console.log('settings: all tests passed')
