@@ -1610,8 +1610,9 @@
                - 分区显示开关（工作区下拉「设置」组）：关 = 对应区非固定
                  成员不进条子，当前所在区经 baseR/baseU/baseB 保底单显，
                  固定恒显；⋯ / 快速切换器不受影响；
-               - 前排折叠开关（最左双箭头）：折起优先组——固定 → 运行中 →
-                 未读取第一个非空组；当前保底恒显，⋯ / 快切不受影响。 */
+               - 前排折叠开关（工作区右侧双箭头）：折起优先组——固定 →
+                 运行中 → 未读取第一个有可折成员的组（嵌套规则：固定 ×
+                 运行中 / 未读不折）；当前保底恒显，⋯ / 快切不受影响。 */
             const zoneOf = (id) => {
               const a = aggregate(id)
               if (a.running || a.kidRunning || list.byId[id]?.blank === true) return 'running'
@@ -1683,17 +1684,26 @@
             /* 已读区渲染 = 最新入区在前（紧邻完成区），最老在后（⋯ 端）。 */
             const zoneB = readQ.filter(pinFilter).slice().reverse()
             /* 前排折叠目标（优先级固定，不受显示开关影响）：固定 → 运行中 →
-               未读取第一个非空组；三组全空 = 无可折，开关整体隐藏。开关本体
-               （箭头 / 计数 / tooltip）每帧随状态与组员更新，不受布局指纹
-               门控——折起数变了指纹必变，这里兜住 tooltip 等纯文案变化。 */
-            const foldTarget = pinnedIds.length > 0 ? 'pinned'
-              : runDisplay.length > 0 ? 'running'
-                : unreadDisplay.length > 0 ? 'unread' : undefined
+               未读取第一个「有可折成员」的组；全空 = 无可折，开关整体隐藏。
+               嵌套规则：固定 × 活跃（运行中 / 未读）不折——折固定只收
+               「安静的固定」；折运行 / 未读时固定恒显不折；当前恒显。
+               开关本体（箭头 / 计数 / tooltip）每帧随状态与组员更新。 */
+            const pinnedActive = (id) => {
+              const a = aggregate(id)
+              return a.running || a.kidRunning || a.unread
+            }
+            const foldableOf = (target) => {
+              if (target === 'pinned') return pinnedIds.filter(id => id !== currentTabId && !pinnedActive(id))
+              if (target === 'running') return runDisplay.filter(id => id !== currentTabId && !pinnedSet.has(id))
+              if (target === 'unread') return unreadDisplay.filter(id => id !== currentTabId && !pinnedSet.has(id))
+              return []
+            }
+            const foldTarget = foldableOf('pinned').length > 0 ? 'pinned'
+              : foldableOf('running').length > 0 ? 'running'
+                : foldableOf('unread').length > 0 ? 'unread' : undefined
             const foldName = foldTarget === 'pinned' ? '固定'
               : foldTarget === 'running' ? '运行中' : foldTarget === 'unread' ? '未读' : ''
-            const foldedCount = foldTarget === undefined ? 0
-              : (foldTarget === 'pinned' ? pinnedIds : foldTarget === 'running' ? runDisplay : unreadDisplay)
-                .filter(id => id !== currentTabId).length
+            const foldedCount = foldableOf(foldTarget).length
             foldButton.hidden = foldTarget === undefined
             if (foldTarget !== undefined) {
               foldChev.innerHTML = frontFoldOn ? FOLD_SVG_RIGHT : FOLD_SVG_LEFT
@@ -1701,7 +1711,7 @@
               foldButton.setAttribute('aria-expanded', frontFoldOn ? 'false' : 'true')
               foldButton.toggleAttribute('data-on', frontFoldOn)
               foldButton.title = (frontFoldOn ? '展开' : '收起') + foldName + '标签（' + String(foldedCount)
-                + ' 个）——有固定折固定，没固定折运行中，再没有折未读'
+                + ' 个）——有固定折固定（运行中 / 未读的不折），没固定折运行中，再没有折未读'
             }
             /* Ctrl+Tab 轮换序 = 三区队列拼接（与条子视觉序一致，折叠在列）；
                分组模式下运行/未读走显示序，轮换序与视觉序保持同源。 */
@@ -1794,11 +1804,12 @@
                  关 = 该区非固定成员不进条子（固定恒显，当前经 base* 兜底）。 */
               let runIds = tabsShowRun ? zoneRun : [...new Set([...pinnedIds, ...baseR])]
               let unreadIds = tabsShowUnread ? zoneUnread : baseU
-              /* 前排折起（最左双箭头开关）：固定 → 只隐固定成员（运行 / 未读照旧）；
-                 运行中 → 整区收起（同显示开关关态，当前 baseR 保底）；未读 →
-                 同理 baseU。当前会话绝不被折（与「永不折叠」承诺一致）。 */
+              /* 前排折起（双箭头开关，嵌套规则）：固定 → 只收「安静的固定」
+                 （固定 × 运行中 / 未读 / 当前 恒显不折）；运行中 → 整区收起
+                 但固定恒显（当前 baseR 保底）；未读 → 同理 baseU。当前会话
+                 绝不被折（与「永不折叠」承诺一致）。 */
               if (frontFoldOn && foldTarget === 'pinned') {
-                runIds = runIds.filter(id => !pinnedSet.has(id) || id === currentTabId)
+                runIds = runIds.filter(id => id === currentTabId || !pinnedSet.has(id) || pinnedActive(id))
               } else if (frontFoldOn && foldTarget === 'running') {
                 runIds = [...new Set([...pinnedIds, ...baseR])]
               } else if (frontFoldOn && foldTarget === 'unread') {
