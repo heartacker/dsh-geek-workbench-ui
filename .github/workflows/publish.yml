@@ -14,10 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # 注意：不给 setup-node 传 registry-url——它生成的 .npmrc 会写入
+      # _authToken=${NODE_AUTH_TOKEN} 并导出该环境变量，抢占 npm 的
+      # OIDC 可信发布认证路径（无效占位 token → registry E404）。
+      # 纯 OIDC 形态：无任何经典 token，npm 自动走 GitHub OIDC 换票。
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Verify tag matches package.json version
         shell: bash
@@ -31,8 +34,10 @@ jobs:
 
       - run: npm test
 
+      # OIDC 可信发布需要 npm >= 11.5.1（Node 22 自带 10.9.x 不满足）；
+      # 升级与发布放同一步，确保后续 npm 命令用的是新版本。
       - name: Publish package to npm (OIDC Trusted Publishing)
-        run: npm publish --provenance --access public
+        run: npm install -g npm@latest && npm --version && npm publish --provenance --access public
 
       - name: Create GitHub Release from CHANGELOG.md
         env:
