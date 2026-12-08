@@ -1,6 +1,6 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.19.2",
+  "version": "1.20.0",
   "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、服务器切换、侧栏细节",
   "type": "module",
   "license": "MIT",
@@ -74,7 +74,8 @@
     "test:forwarder": "node test/forwarder.mjs",
     "test:settings": "node test/settings.mjs",
     "test:serverswitch": "node test/serverswitch.mjs",
-    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch"
+    "test:snippets": "node test/snippets.mjs",
+    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets"
   },
   "dsh": {
     "bundle": {
