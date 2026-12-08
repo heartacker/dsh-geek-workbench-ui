@@ -27,6 +27,7 @@
 
     let Ctx = null
     let Settings = null
+    let Prefs = null
     let buttonEl = null
     let panel = null
     let listEl = null
@@ -73,6 +74,41 @@
         if (url.username !== '' || url.password !== '') return null
         return url
       } catch { return null }
+    }
+    const appendHashParam = (urlText, key, value) => {
+      try {
+        const url = new URL(String(urlText))
+        const raw = url.hash.startsWith('#') ? url.hash.slice(1) : ''
+        const params = new URLSearchParams(raw)
+        params.set(key, value)
+        url.hash = params.toString()
+        return url.href
+      } catch { return urlText }
+    }
+    const parseAlertProbe = (raw) => {
+      const zero = { pending: 0, unread: 0, running: 0 }
+      const clamp = (n) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0)
+      if (typeof raw === 'string') {
+        const parts = raw.split(',')
+        if (parts.length !== 3) return zero
+        const p = Number(parts[0])
+        const u = Number(parts[1])
+        const r = Number(parts[2])
+        if (!Number.isFinite(p) || !Number.isFinite(u) || !Number.isFinite(r)) return zero
+        return { pending: clamp(p), unread: clamp(u), running: clamp(r) }
+      }
+      if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+        const m = raw.m
+        const n = raw.n === '9+' ? 10 : Number(raw.n)
+        const r = Number(raw.r)
+        const count = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+        return {
+          pending: m === 'pending' ? count : 0,
+          unread: m === 'unread' ? count : 0,
+          running: clamp(r),
+        }
+      }
+      return zero
     }
     const toast = (msg) => {
       const el = document.createElement('div')
@@ -372,10 +408,171 @@
       session.err.querySelector('.d').textContent = detail
     }
 
+    const isOuterWindowsWco = () => {
+      try {
+        const root = document.documentElement
+        return root.dataset.ctbMode === 'desktop' || root.hasAttribute('data-windows-titlebar')
+      } catch { return false }
+    }
+
+    const REMOTE_WCO_ALIGN_SCRIPT = [
+      '(function(){',
+      '  try {',
+      '    if (!document.documentElement) return;',
+      '    document.documentElement.setAttribute("data-ctb-wco-inset", "1");',
+      '    window.dispatchEvent(new Event("resize"));',
+      '    setTimeout(function(){ window.dispatchEvent(new Event("resize")); }, 600);',
+      '    if (typeof window.__dshCtbPlaceTabs === "function") {',
+      '      window.__dshCtbPlaceTabs();',
+      '      setTimeout(function(){ try { window.__dshCtbPlaceTabs && window.__dshCtbPlaceTabs(); } catch(e){} }, 600);',
+      '      return;',
+      '    }',
+      '    if (!document.body) return;',
+      '    if (!window.__dshCtbRemoteTabAlign) {',
+      '      var lastSide = null, lastWs = null, lastTabs = null, queued = false;',
+      '      var findSide = function(){',
+      '        var list = [];',
+      '        var a = document.querySelectorAll("[class*=\'sidebarCol\']");',
+      '        for (var i = 0; i < a.length; i++) list.push(a[i]);',
+      '        var b = document.querySelectorAll("aside");',
+      '        for (var j = 0; j < b.length; j++) list.push(b[j]);',
+      '        var logo = document.querySelector("[class*=\'logoRow\']");',
+      '        if (logo && logo.parentElement) list.push(logo.parentElement);',
+      '        var fb = null;',
+      '        for (var k = 0; k < list.length; k++) {',
+      '          var el = list[k];',
+      '          if (!el || !el.isConnected) continue;',
+      '          if (!fb) fb = el;',
+      '          if (el.getBoundingClientRect().width > 0) return el;',
+      '        }',
+      '        return fb;',
+      '      };',
+      '      var align = function(){',
+      '        if (typeof window.__dshCtbPlaceTabs === "function") {',
+      '          window.__dshCtbPlaceTabs();',
+      '          return;',
+      '        }',
+      '        var tabs = document.querySelector(".dsh-ctb-tabs");',
+      '        if (!tabs) return;',
+      '        if (lastTabs !== tabs) {',
+      '          lastTabs = tabs;',
+      '          if (tabsMo) { tabsMo.disconnect(); tabsMo.observe(tabs, { attributes: true, attributeFilter: ["style"] }); }',
+      '          window.dispatchEvent(new Event("resize"));',
+      '        }',
+      '        var wsBtn = tabs.querySelector(".dsh-ctb-wsbtn");',
+      '        if (wsBtn && ro && lastWs !== wsBtn) {',
+      '          if (lastWs) try { ro.unobserve(lastWs); } catch(e){}',
+      '          ro.observe(wsBtn); lastWs = wsBtn;',
+      '        }',
+      '        var raw = getComputedStyle(document.documentElement).getPropertyValue("--dsh-windows-menu-start").trim();',
+      '        var menuLeft = (parseFloat(raw) || 48) + 8;',
+      '        if (document.querySelector("[data-sidebar-collapsed]") !== null) {',
+      '          if (wsBtn && wsBtn.style.maxWidth !== "140px") wsBtn.style.maxWidth = "140px";',
+      '          var wantCollapsed = menuLeft + "px";',
+      '          if (tabs.style.left !== wantCollapsed) tabs.style.left = wantCollapsed;',
+      '          return;',
+      '        }',
+      '        var side = findSide();',
+      '        if (!side) return;',
+      '        if (ro && lastSide !== side) {',
+      '          if (lastSide) try { ro.unobserve(lastSide); } catch(e){}',
+      '          ro.observe(side); lastSide = side;',
+      '        }',
+      '        var sRect = side.getBoundingClientRect();',
+      '        if (sRect.width <= 0) return;',
+      '        var sidebarRight = Math.round(sRect.right);',
+      '        var wsVis = !!(wsBtn && !wsBtn.hasAttribute("data-ctb-feat-off") && wsBtn.offsetParent !== null);',
+      '        if (wsVis) {',
+      '          var wantMax = Math.max(80, sidebarRight - menuLeft - 8) + "px";',
+      '          if (wsBtn.style.maxWidth !== wantMax) wsBtn.style.maxWidth = wantMax;',
+      '        }',
+      '        var anchor = tabs.querySelector(".dsh-ctb-tabfold:not([hidden])") || tabs.querySelector(".dsh-ctb-tabvp");',
+      '        var anchorOffset;',
+      '        if (anchor && anchor.getBoundingClientRect().width > 0) {',
+      '          anchorOffset = Math.max(0, Math.round(anchor.getBoundingClientRect().left - tabs.getBoundingClientRect().left));',
+      '        } else if (wsVis) {',
+      '          var wsW = wsBtn.getBoundingClientRect().width;',
+      '          if (wsW <= 0) return;',
+      '          anchorOffset = Math.ceil(wsW) + 8;',
+      '        } else {',
+      '          anchorOffset = 0;',
+      '        }',
+      '        var wantLeft = Math.max(menuLeft, sidebarRight - anchorOffset) + "px";',
+      '        if (tabs.style.left !== wantLeft) tabs.style.left = wantLeft;',
+      '      };',
+      '      var schedule = function(){',
+      '        if (queued) return;',
+      '        queued = true;',
+      '        var raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : function(fn){ return setTimeout(fn, 0); };',
+      '        raf(function(){ queued = false; align(); });',
+      '      };',
+      '      var ro = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;',
+      '      var tabsMo = typeof MutationObserver === "function" ? new MutationObserver(schedule) : null;',
+      '      var mo = new MutationObserver(schedule);',
+      '      mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-sidebar-collapsed"] });',
+      '      window.addEventListener("resize", schedule);',
+      '      window.__dshCtbRemoteTabAlign = function(){',
+      '        align();',
+      '        var ticks = [120, 400, 1000, 2200];',
+      '        for (var i = 0; i < ticks.length; i++) setTimeout(align, ticks[i]);',
+      '      };',
+      '    }',
+      '    window.__dshCtbRemoteTabAlign();',
+      '  } catch(e) {}',
+      '})()',
+    ].join('\n')
+
+    const injectRemoteWcoInset = (session) => {
+      if (!isOuterWindowsWco()) return
+      let current = ''
+      try { current = session.web.getURL() } catch { return }
+      if (current === '' || current.startsWith('about:blank#')) return
+      if (session.wcoCssUrl !== current) {
+        session.wcoCssUrl = current
+        if (typeof session.web.insertCSS === 'function') {
+          session.web.insertCSS("html[data-ctb-mode='web'] .dsh-ctb-bar { right: 148px !important; }").catch(() => {})
+        }
+      }
+      if (typeof session.web.executeJavaScript === 'function') {
+        session.web.executeJavaScript(REMOTE_WCO_ALIGN_SCRIPT).catch(() => {})
+      }
+    }
+
+    const getLocalPrefsBundle = () => {
+      try {
+        if (typeof window.__dshCtbExportPrefs === 'function') return window.__dshCtbExportPrefs()
+        if (Prefs !== null && typeof Prefs.exportBundle === 'function') return Prefs.exportBundle()
+      } catch { /* 忽略 */ }
+      return null
+    }
+
+    const syncPrefsToSession = async (session, { force = false } = {}) => {
+      if (Prefs === null || session === undefined || session === null) return null
+      if (typeof session.web?.executeJavaScript !== 'function') return null
+      const bundle = getLocalPrefsBundle()
+      if (bundle === null) return null
+      const script = Prefs.buildInjectScript(bundle, { force })
+      const res = await session.web.executeJavaScript(script)
+      if (res?.applied === true && res?.needsReload === true && typeof session.web.reload === 'function') {
+        session.wcoCssUrl = ''
+        try { session.web.reload() } catch { /* 忽略 */ }
+      }
+      return res
+    }
+
     const syncRemoteButtonBadge = () => {
       if (buttonEl === null) return
       if (remoteSessions.size > 0) buttonEl.dataset.remote = '1'
       else delete buttonEl.dataset.remote
+      let hasPending = false
+      let hasUnread = false
+      for (const s of remoteSessions.values()) {
+        if ((s.alert?.pending ?? 0) > 0) hasPending = true
+        else if ((s.alert?.unread ?? 0) > 0) hasUnread = true
+      }
+      if (hasPending) buttonEl.dataset.remoteAlert = 'pending'
+      else if (hasUnread) buttonEl.dataset.remoteAlert = 'unread'
+      else delete buttonEl.dataset.remoteAlert
     }
 
     /* ---- 回程胶囊拖拽：盖满全窗的 webview 上它是唯一的回家入口，
@@ -619,11 +816,98 @@
         if (typeof host.stopPing === 'function') {
           try { host.stopPing() } catch { /* 忽略 */ }
         }
+        if (host.alertTimer !== null && host.alertTimer !== undefined) {
+          clearInterval(host.alertTimer)
+          host.alertTimer = null
+        }
         try { host.layer.remove() } catch { /* 忽略 */ }
         try { host.pill.remove() } catch { /* 忽略 */ }
       }
       syncRemoteButtonBadge()
       syncPanelBackdrop()
+    }
+
+    const appendAlertIndicator = (parentEl, alert) => {
+      const pending = alert?.pending ?? 0
+      const unread = alert?.unread ?? 0
+      const running = alert?.running ?? 0
+      if (pending > 0) {
+        const b = document.createElement('span')
+        b.className = 'rbadge pending'
+        b.textContent = pending > 9 ? '9+' : String(pending)
+        parentEl.appendChild(b)
+      } else if (unread > 0) {
+        const b = document.createElement('span')
+        b.className = 'rbadge unread'
+        b.textContent = unread > 9 ? '9+' : String(unread)
+        parentEl.appendChild(b)
+      } else if (running > 0) {
+        const d = document.createElement('span')
+        d.className = 'rdot run'
+        parentEl.appendChild(d)
+      }
+    }
+
+    const alertTitleSuffix = (alert) => {
+      const parts = []
+      if ((alert?.pending ?? 0) > 0) parts.push(L('待交互 ' + String(alert.pending), String(alert.pending) + ' pending'))
+      if ((alert?.unread ?? 0) > 0) parts.push(L('未读 ' + String(alert.unread), String(alert.unread) + ' unread'))
+      if ((alert?.running ?? 0) > 0) parts.push(L('运行中 ' + String(alert.running), String(alert.running) + ' running'))
+      return parts.length > 0 ? ' · ' + parts.join(' / ') : ''
+    }
+
+    const ALERT_PROBE_SCRIPT = "(function(){try{var d=document.documentElement;if(d&&d.dataset&&d.dataset.ctbAlert)return d.dataset.ctbAlert;var b=document.querySelector('.dsh-ctb-bell');if(!b)return '';var bg=b.querySelector('.badge');var n=(bg&&!bg.hidden)?(bg.textContent||'').trim():'0';var rm=(b.title||'').match(/(\\d+)\\s*个运行中/);return{m:b.dataset?(b.dataset.alert||''):'',n:n,r:rm?Number(rm[1]):0}}catch(e){return ''}})()"
+
+    const notifyBackgroundAlert = (session, prev, next) => {
+      if (session.origin === activeOrigin) return
+      if (Settings !== null && !Settings.isEnabled('notify')) return
+      if (typeof Notification !== 'function' || Notification.permission !== 'granted') return
+      let title = ''
+      let body = ''
+      if (next.pending > prev.pending) {
+        title = '❤ ' + session.label + L(' · 待交互', ' · Pending')
+        body = L(String(next.pending) + ' 个会话等待确认或回答（点击切换）', String(next.pending) + ' session(s) awaiting attention (click to switch)')
+      } else if (next.unread > prev.unread && next.pending === 0) {
+        title = '❤ ' + session.label + L(' · 任务完成', ' · Completed')
+        body = L(String(next.unread) + ' 个会话有新完成结果（点击切换）', String(next.unread) + ' session(s) completed (click to switch)')
+      } else {
+        return
+      }
+      try {
+        const notice = new Notification(title, { body })
+        notice.onclick = () => {
+          try { activateSession(session.origin) } catch { /* 忽略 */ }
+          try { window.focus() } catch { /* 忽略 */ }
+          try { notice.close() } catch { /* 已关 */ }
+        }
+        setTimeout(() => { try { notice.close() } catch { /* 已关 */ } }, 10000)
+      } catch { /* 忽略 */ }
+    }
+
+    const sampleAlerts = async () => {
+      const host = remoteHost
+      if (host === null || remoteSessions.size === 0) return
+      const sessions = [...remoteSessions.values()]
+      let changed = false
+      await Promise.allSettled(sessions.map(async (session) => {
+        if (remoteSessions.get(session.origin) !== session) return
+        if (!session.busy.hidden || !session.err.hidden) return
+        if (typeof session.web?.executeJavaScript !== 'function') return
+        let raw
+        try { raw = await session.web.executeJavaScript(ALERT_PROBE_SCRIPT) } catch { return }
+        if (remoteSessions.get(session.origin) !== session) return
+        const prev = session.alert ?? { pending: 0, unread: 0, running: 0 }
+        const next = parseAlertProbe(raw)
+        if (next.pending !== prev.pending || next.unread !== prev.unread || next.running !== prev.running) {
+          session.alert = next
+          changed = true
+          notifyBackgroundAlert(session, prev, next)
+        }
+      }))
+      if (changed && remoteHost === host) {
+        renderRemoteTabs()
+        syncRemoteButtonBadge()
+      }
     }
 
     const renderRemoteTabs = () => {
@@ -652,7 +936,7 @@
         btn.type = 'button'
         btn.className = 'tabbtn'
         btn.textContent = single ? '❤ ' + s.label : s.label
-        btn.title = s.origin + (s.origin === activeOrigin ? '' : L(' · 点击切换', ' · click to switch'))
+        btn.title = s.origin + alertTitleSuffix(s.alert) + (s.origin === activeOrigin ? '' : L(' · 点击切换', ' · click to switch'))
         btn.addEventListener('click', () => { activateSession(s.origin) })
         const closeBtn = document.createElement('button')
         closeBtn.type = 'button'
@@ -663,7 +947,9 @@
           event.stopPropagation()
           closeSession(s.origin)
         })
-        tab.append(btn, closeBtn)
+        tab.appendChild(btn)
+        appendAlertIndicator(tab, s.alert)
+        tab.appendChild(closeBtn)
         tabsEl.appendChild(tab)
       }
       reclampPill(pill)
@@ -790,7 +1076,9 @@
           const addr = document.createElement('span')
           addr.className = 'a'
           addr.textContent = parseHttpUrl(s.url)?.host ?? s.origin
-          row.append(dot, lbl, addr)
+          row.append(dot, lbl)
+          appendAlertIndicator(row, s.alert)
+          row.append(addr)
           row.addEventListener('click', () => { close(); activateSession(s.origin) })
           const qx = document.createElement('button')
           qx.type = 'button'
@@ -813,14 +1101,38 @@
       menu.appendChild(head)
 
       let anchorFoot = null
+      if (activeOrigin !== null && remoteSessions.has(activeOrigin) && Prefs !== null) {
+        const pushPrefsBtn = document.createElement('button')
+        pushPrefsBtn.type = 'button'
+        pushPrefsBtn.className = 'qrow qfoot'
+        pushPrefsBtn.textContent = L('⚙ 同步本机设置到此远程', '⚙ Push local settings to this remote')
+        pushPrefsBtn.addEventListener('click', () => {
+          const targetSession = remoteSessions.get(activeOrigin)
+          close()
+          if (targetSession === undefined) return
+          void syncPrefsToSession(targetSession, { force: true })
+            .then((res) => {
+              if (res?.applied) {
+                toast(res.needsReload
+                  ? L('已同步本机设置，正在刷新远程页…', 'Settings pushed; reloading remote…')
+                  : L('已将本机设置单向同步到此远程', 'Local settings pushed to this remote'))
+              } else {
+                toast(L('同步设置失败', 'Failed to push settings'))
+              }
+            })
+            .catch((error) => { toast(L('同步设置失败：', 'Failed to push settings: ') + String(error?.message ?? error)) })
+        })
+        menu.appendChild(pushPrefsBtn)
+        anchorFoot = pushPrefsBtn
+      }
       if (remoteSessions.size > 0) {
         const closeAllBtn = document.createElement('button')
         closeAllBtn.type = 'button'
-        closeAllBtn.className = 'qrow qfoot'
+        closeAllBtn.className = 'qrow' + (anchorFoot === null ? ' qfoot' : '')
         closeAllBtn.textContent = L('断开全部远程', 'Disconnect all remotes')
         closeAllBtn.addEventListener('click', () => { close(); closeAllRemotes() })
         menu.appendChild(closeAllBtn)
-        anchorFoot = closeAllBtn
+        if (anchorFoot === null) anchorFoot = closeAllBtn
       }
 
       const foot = document.createElement('button')
@@ -906,14 +1218,14 @@
       deck.style.width = '100%'
       deck.style.height = '100%'
 
-      /* 顶部 10px 拖拽条：webview 盖满全窗口后外层页面不再有拖拽区，补一条透明 drag 条。 */
+      /* 顶部 5px 拖拽条：webview 盖满全窗口后外层页面不再有拖拽区，补一条透明 drag 条。 */
       const drag = document.createElement('div')
       drag.className = 'drag'
       drag.style.position = 'absolute'
       drag.style.top = '0'
       drag.style.left = '0'
       drag.style.right = '0'
-      drag.style.height = '10px'
+      drag.style.height = '5px'
       drag.style.zIndex = '1'
       drag.style.setProperty('-webkit-app-region', 'drag')
 
@@ -958,6 +1270,7 @@
       const host = {
         layer, deck, pill, pingEl, tabsEl, swapBtn,
         visible: false, closeQmenu: null, stopPing: null,
+        alertTimer: setInterval(() => { void sampleAlerts() }, 3500),
       }
       remoteHost = host
 
@@ -1055,7 +1368,10 @@
       const session = {
         origin, url, label, bridge, lease: reservation.lease,
         pane, web, busy, err, unsubscribe: null, lastPingMs: null,
+        wcoCssUrl: '', prefsSeedChecked: false,
+        alert: { pending: 0, unread: 0, running: 0 },
       }
+      const loadUrl = isOuterWindowsWco() ? appendHashParam(url, 'dsh-wco', '1') : url
       remoteSessions.set(origin, session)
 
       const unsubscribe = typeof bridge.onOpenRequested === 'function'
@@ -1075,13 +1391,21 @@
 
       web.addEventListener('dom-ready', () => {
         if (remoteSessions.get(origin) !== session) return
-        /* dom-ready 每个文档都发：只在租约引导页（about:blank#lease）上装载一次，防无限重载。 */
-        if (!web.getURL().startsWith('about:blank#')) return
-        try { web.clearHistory() } catch { /* 忽略 */ }
-        web.loadURL(url).catch((error) => {
-          if (remoteSessions.get(origin) !== session) return
-          showRemoteError(session, String(error?.message ?? error))
-        })
+        /* dom-ready 每个文档都发：只在租约引导页（about:blank#lease）上装载一次，防无限重载；
+           真实目标页在 dom-ready（document.body 已就绪）和 did-finish-load 两次确保注入对齐。 */
+        const current = web.getURL()
+        if (current.startsWith('about:blank#')) {
+          try { web.clearHistory() } catch { /* 忽略 */ }
+          web.loadURL(loadUrl).catch((error) => {
+            if (remoteSessions.get(origin) !== session) return
+            showRemoteError(session, String(error?.message ?? error))
+          })
+          return
+        }
+        injectRemoteWcoInset(session)
+      })
+      web.addEventListener('did-start-loading', () => {
+        if (remoteSessions.get(origin) === session) session.wcoCssUrl = ''
       })
       web.addEventListener('did-navigate', () => {
         if (remoteSessions.get(origin) !== session) return
@@ -1100,6 +1424,17 @@
         if (isRemoteVisible() && activeOrigin === origin) {
           try { web.focus() } catch { /* 忽略 */ }
         }
+      })
+      web.addEventListener('did-finish-load', () => {
+        if (remoteSessions.get(origin) !== session) return
+        const current = web.getURL()
+        if (current.startsWith('about:blank#')) return
+        injectRemoteWcoInset(session)
+        if (!session.prefsSeedChecked) {
+          session.prefsSeedChecked = true
+          void syncPrefsToSession(session, { force: false }).catch(() => {})
+        }
+        void sampleAlerts()
       })
       web.addEventListener('did-navigate-in-page', (event) => {
         if (remoteSessions.get(origin) !== session || event.isMainFrame === false) return
@@ -1729,9 +2064,10 @@
       else { unmountPill(); closeRemote() }
     }
 
-    const init = (ctx, settings) => {
+    const init = (ctx, settings, prefs) => {
       Ctx = ctx
       Settings = settings
+      Prefs = prefs ?? null
       captureBackParam()
       /* 换心不换皮 = 桌面壳专属：web / PWA 不提供（整页导航在浏览器里只是
          普通跳页，撑不起「同一窗口换心」的产品承诺；内嵌 guest 里也不
@@ -1779,6 +2115,6 @@
       }
     }
 
-    return { init, embed, activate, close, supported: () => desktopBridge() !== null }
+    return { init, embed, activate, close, supported: () => desktopBridge() !== null, parseAlertProbe, appendHashParam, REMOTE_WCO_ALIGN_SCRIPT }
   },
 })

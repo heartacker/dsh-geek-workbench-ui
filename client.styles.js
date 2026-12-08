@@ -103,16 +103,17 @@
       '.dsh-ctb-settings .sord:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary) }',
       '.dsh-ctb-settings .sord:disabled { opacity: 0.3 }',
       '.dsh-ctb-settings .sfoot {',
-      '  display: flex; align-items: center; justify-content: space-between; gap: 8px;',
+      '  display: flex; align-items: center; justify-content: space-between; gap: 6px;',
       '  padding: 6px 10px 4px;',
       '}',
-      '.dsh-ctb-settings .sfoot .hint { font-size: 10px; color: var(--dsw-alias-label-tertiary); white-space: nowrap }',
-      '.dsh-ctb-settings .sfoot .reset {',
-      '  height: 24px; padding: 0 10px; border: 0; border-radius: 6px;',
+      '.dsh-ctb-settings .sfoot .hint { font-size: 10px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }',
+      '.dsh-ctb-settings .sfoot .sacts { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }',
+      '.dsh-ctb-settings .sfoot button {',
+      '  height: 24px; padding: 0 8px; border: 0; border-radius: 6px;',
       '  background: transparent; color: var(--dsw-alias-label-secondary);',
       '  font: inherit; font-size: 12px; cursor: default; white-space: nowrap;',
       '}',
-      '.dsh-ctb-settings .sfoot .reset:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary) }',
+      '.dsh-ctb-settings .sfoot button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary) }',
       /* ☰ 菜单：与工作区切换下拉共用双列面板（基础规则见上方共享选择器）。
          左列 = 导航 + 问答折叠，右列 = 页面·面板 + 会话；通知中心整行收尾。 */
       '.dsh-ctb-menu { flex-wrap: wrap; }',
@@ -296,15 +297,15 @@
       /* ⋯ 折叠数徽章（VS Code 式角标）：折叠区从隐形变可见。 */
       /* 侧栏会话行（官方 ui-workspace 树）：状态圈从行首 slot 挪到行尾。
          slot 有显式 16px 宽，圈移走后占位保留，树列对齐不破。
-         类名 wnFoaW_* 是构建哈希，应用大版本更新后需复核。 */
+         用语义后缀子串匹配取代构建哈希前缀，抗官方前端重新打包。 */
       /* 整套规则受「sidebar-status」功能开关约束：
          html[data-ctb-no-sidebar-status] 时失效，还原官方行首布局。 */
-      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow { position: relative }',
+      'html:not([data-ctb-no-sidebar-status]) [class*="_sessionRow"] { position: relative }',
       /* 圈放行内右缘（right:4 完全在行盒内，容器不可能裁到）；
          时间戳/图钉各让出右距，互不压叠。会话行无 hover 操作钮，无冲突。 */
-      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow .wnFoaW_time { margin-inline-end: 12px }',
-      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow .wnFoaW_pinIndicator { margin-inline-end: 14px }',
-      'html:not([data-ctb-no-sidebar-status]) .wnFoaW_sessionRow .wnFoaW_slot > :not(.wnFoaW_visuallyHidden) {',
+      'html:not([data-ctb-no-sidebar-status]) [class*="_sessionRow"] [class*="_time"] { margin-inline-end: 12px }',
+      'html:not([data-ctb-no-sidebar-status]) [class*="_sessionRow"] [class*="_pinIndicator"] { margin-inline-end: 14px }',
+      'html:not([data-ctb-no-sidebar-status]) [class*="_sessionRow"] [class*="_slot"] > :not([class*="_visuallyHidden"]) {',
       '  position: absolute; right: 0px; top: 50%; transform: translateY(-50%); margin: 0;',
       '}',
       '.dsh-ctb-tabmenu {',
@@ -821,6 +822,9 @@
               页面，控件条/标签条按 env(titlebar-area-*) 定位，空白区拖拽移动窗口。 */
       "html[data-ctb-mode='web'] .dsh-ctb-bar { right: 8px; }",
       "html[data-ctb-mode='web'] .dsh-ctb-tabs { right: 252px; }",
+      /* 内嵌于 Windows WCO 桌面壳 webview 的远程实例：让出外层窗口 — □ × 控制区，避免通知铃铛等右侧按钮被遮挡。 */
+      "html[data-ctb-mode='web'][data-ctb-wco-inset] .dsh-ctb-bar { right: 148px; }",
+      "html[data-ctb-mode='web'][data-ctb-wco-inset] .dsh-ctb-tabs { right: 392px; }",
       "html[data-ctb-mode='wco'] .dsh-ctb-bar {",
       '  right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);',
       '}',
@@ -855,6 +859,14 @@
       '  position: absolute; top: -1px; right: -2px;',
       '  font-size: 9px; line-height: 1;',
       '  color: var(--dsw-alias-state-business-primary);',
+      '}',
+      '.dsh-ctb-bar button.dsh-ctb-connectbtn[data-remote-alert="pending"]::after {',
+      '  content: "●";',
+      '  color: var(--dsw-alias-state-warn-primary, #f59e0b);',
+      '}',
+      '.dsh-ctb-bar button.dsh-ctb-connectbtn[data-remote-alert="unread"]::after {',
+      '  content: "●";',
+      '  color: var(--dsw-alias-state-success-primary, #22a55e);',
       '}',
       '.dsh-ss-pill {',
       '  position: fixed; top: 80px; left: 50%; transform: translateX(-50%); z-index: 1140;',
@@ -1053,6 +1065,18 @@
       '.dsh-ss-rpill .tabx:hover { background: var(--dsw-alias-border-l3); color: var(--dsw-alias-label-primary); }',
       '.dsh-ss-rpill .tab.local .tabbtn { color: var(--dsw-alias-label-secondary); }',
       '.dsh-ss-rpill .tab.local[data-active="1"] .tabbtn { color: inherit; }',
+      '.dsh-ss-rpill .rbadge, .dsh-ss-qmenu .rbadge {',
+      '  min-width: 14px; height: 14px; padding: 0 4px; box-sizing: border-box;',
+      '  border-radius: 7px; font-size: 9px; font-weight: 600; line-height: 14px;',
+      '  text-align: center; color: #fff; flex: 0 0 auto; margin-left: 4px;',
+      '}',
+      '.dsh-ss-rpill .rbadge.pending, .dsh-ss-qmenu .rbadge.pending { background: var(--dsw-alias-state-warn-primary, #f59e0b); }',
+      '.dsh-ss-rpill .rbadge.unread, .dsh-ss-qmenu .rbadge.unread { background: var(--dsw-alias-state-success-primary, #22a55e); }',
+      '.dsh-ss-rpill .rdot.run, .dsh-ss-qmenu .rdot.run {',
+      '  width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; margin-left: 4px;',
+      '  background: var(--dsw-alias-state-business-primary, #4da3ff);',
+      '  animation: dsh-ctb-pulse 1.6s ease-in-out infinite;',
+      '}',
 
 
       '.dsh-ss-rpill .swap {',

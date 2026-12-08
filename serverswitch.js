@@ -190,7 +190,7 @@ const writeQueue = { chain: Promise.resolve() }
 export function writeServerState(state, file = STATE_FILE) {
   const task = () => {
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(state, null, 2) + '\n', 'utf8')
+    writeFileSync(file, JSON.stringify(state, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
   }
   const run = writeQueue.chain.then(task, task)
   /* 队列自身吞错：失败抛给当次调用方，不阻断后续写入。 */
