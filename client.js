@@ -48,10 +48,15 @@
         const chatFold = await require.async('./client.chatfold.js')
         const transcript = await require.async('./client.transcript.js')
         const serverSwitch = await require.async('./client.serverswitch.js')
+        const prefs = await require.async('./client.prefs.js')
+        const tabsLogic = await require.async('./client.tabs.js')
+        const outlineMod = await require.async('./client.outline.js')
+        const historyMod = await require.async('./client.history.js')
         /* 片段库：composer 工具行内嵌触发（conversation.input.right 槽位，
            模型选择器左边）+ 锚定速选浮层 + 管理模态（原 client.js 平移）。 */
         const snippets = await require.async('./client.snippets.js')
         snippets.init(ctx, settings)
+        historyMod.init(ctx, settings)
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx, settings)
@@ -64,7 +69,7 @@
            桌面壳（dshDesktop 桥可用）经官方 webview 租约同窗内嵌目标实例
            （dom-ready 仅在租约引导页装载一次，防无限重载），
            浏览器 / PWA 维持 location.assign 整页导航。 */
-        serverSwitch.init(ctx, settings)
+        serverSwitch.init(ctx, settings, prefs)
         ctx.effect(() => {
           const root = document.documentElement
           /* ── 运行模式判定 ──
@@ -92,6 +97,23 @@
           }
           root.dataset.ctbMode = mode
           window.__dshCtbMode = mode
+          if (mode === 'web') {
+            let embeddedWco = root.hasAttribute('data-ctb-wco-inset')
+            try {
+              if (location.hash.length > 1) {
+                const params = new URLSearchParams(location.hash.slice(1))
+                if (params.get('dsh-wco') === '1') {
+                  embeddedWco = true
+                  sessionStorage.setItem('dsh-ctb-embed-wco', '1')
+                  params.delete('dsh-wco')
+                  const nextHash = params.toString()
+                  history.replaceState(null, '', location.pathname + location.search + (nextHash ? '#' + nextHash : ''))
+                }
+              }
+              if (!embeddedWco && sessionStorage.getItem('dsh-ctb-embed-wco') === '1') embeddedWco = true
+            } catch { /* 无 sessionStorage / history 权限 → 忽略 */ }
+            if (embeddedWco) root.setAttribute('data-ctb-wco-inset', '1')
+          }
           /* 浏览器/PWA：把「标题栏存在」的官方语义补上（官方布局据此让出顶带、
              侧栏开关上移入顶带），高度对齐桌面壳的 40px；WCO 用浏览器实际高度。
              HMR/卸载时在清理函数里还原。 */
@@ -591,7 +613,7 @@
             { label: '导航', col: 'l', items: [
               { text: '命令面板（Ctrl+Shift+P）', run: () => { openCommandPalette() } },
               { text: '快速切换器（Ctrl+Tab）', feat: 'quickswitch', run: () => { window.__dshCtbQuickSwitch?.open() } },
-              { text: '对话大纲（Ctrl+Shift+O）', feat: 'outline', run: () => { toggleOutline() } },
+              { text: '对话大纲（Ctrl+Shift+O）', feat: 'outline', run: () => { outline.toggle() } },
               { text: 'Prompt 片段库（Ctrl+Shift+K）', feat: 'snippets', run: () => { snippets.openModal() } },
               { text: '下一待交互 / 未读（Alt+N）', feat: 'notify', run: () => { jumpNextAttention() } },
             ] },
@@ -1623,33 +1645,12 @@
             let unreadQ = loadQueue('dsh-ctb-zone-unread')
             let readQ = loadQueue('dsh-ctb-zone-read')
             /* 旧双区数据迁移：active 队列按现状拆进三区。 */
-            if (runningQ.length === 0 && unreadQ.length === 0) {
-              const legacy = loadQueue('dsh-ctb-zone-active')
-              for (const id of legacy) {
-                const z = zoneOf(id)
-                if (z === 'running') runningQ.push(id)
-                else if (z === 'unread') unreadQ.push(id)
-                else if (!readQ.includes(id)) readQ.push(id)
-              }
-            }
-            const known = new Set(mains)
-            runningQ = runningQ.filter(id => known.has(id) && zoneOf(id) === 'running')
-            unreadQ = unreadQ.filter(id => known.has(id) && zoneOf(id) === 'unread')
-            readQ = readQ.filter(id => known.has(id) && zoneOf(id) === 'read')
-            const placed = new Set([...runningQ, ...unreadQ, ...readQ])
-            for (const id of mains) {
-              if (placed.has(id)) continue
-              const z = zoneOf(id)
-              ;(z === 'running' ? runningQ : z === 'unread' ? unreadQ : readQ).push(id)
-            }
-            /* ⋯ 打开未显示的会话 → 挪到所属区末尾（首帧未测量完时不误触）。 */
-            if (currentTabId !== undefined && lastShownIds.size > 0 && !lastShownIds.has(currentTabId)) {
-              runningQ = runningQ.filter(id => id !== currentTabId)
-              unreadQ = unreadQ.filter(id => id !== currentTabId)
-              readQ = readQ.filter(id => id !== currentTabId)
-              const z = zoneOf(currentTabId)
-              ;(z === 'running' ? runningQ : z === 'unread' ? unreadQ : readQ).push(currentTabId)
-            }
+            const legacyActiveQ = (runningQ.length === 0 && unreadQ.length === 0)
+              ? loadQueue('dsh-ctb-zone-active')
+              : undefined
+            ;({ runningQ, unreadQ, readQ } = tabsLogic.reconcileQueues({
+              mains, runningQ, unreadQ, readQ, legacyActiveQ, zoneOf, currentTabId, lastShownIds,
+            }))
             saveQueue('dsh-ctb-zone-running', runningQ)
             saveQueue('dsh-ctb-zone-unread', unreadQ)
             saveQueue('dsh-ctb-zone-read', readQ)
@@ -1668,15 +1669,10 @@
                 }
                 wsIdx += 1
               }
-              if (wsOrder.size > 0) {
-                const stableByWs = (q) => q
-                  .map((id, i) => ({ id, i }))
-                  .sort((a, b) => (wsOrder.get(a.id) ?? Infinity) - (wsOrder.get(b.id) ?? Infinity) || a.i - b.i)
-                  .map((e) => e.id)
-                runDisplay = stableByWs(runningQ)
-                unreadDisplay = stableByWs(unreadQ)
-              }
+              runDisplay = tabsLogic.groupByWorkspace(runningQ, wsOrder)
+              unreadDisplay = tabsLogic.groupByWorkspace(unreadQ, wsOrder)
             }
+            const known = new Set(mains)
             const pinnedIds = [...pinnedSet].filter(id => known.has(id))
             const pinFilter = id => !pinnedSet.has(id)
             const zoneRun = [...pinnedIds, ...runDisplay.filter(pinFilter).slice(0, 19)]
@@ -1692,18 +1688,11 @@
               const a = aggregate(id)
               return a.running || a.kidRunning || a.unread
             }
-            const foldableOf = (target) => {
-              if (target === 'pinned') return pinnedIds.filter(id => id !== currentTabId && !pinnedActive(id))
-              if (target === 'running') return runDisplay.filter(id => id !== currentTabId && !pinnedSet.has(id))
-              if (target === 'unread') return unreadDisplay.filter(id => id !== currentTabId && !pinnedSet.has(id))
-              return []
-            }
-            const foldTarget = foldableOf('pinned').length > 0 ? 'pinned'
-              : foldableOf('running').length > 0 ? 'running'
-                : foldableOf('unread').length > 0 ? 'unread' : undefined
+            const { target: foldTarget, count: foldedCount } = tabsLogic.computeFrontFold({
+              pinnedIds, pinnedSet, runDisplay, unreadDisplay, currentTabId, isPinnedActive: pinnedActive,
+            })
             const foldName = foldTarget === 'pinned' ? '固定'
               : foldTarget === 'running' ? '运行中' : foldTarget === 'unread' ? '未读' : ''
-            const foldedCount = foldableOf(foldTarget).length
             foldButton.hidden = foldTarget === undefined
             if (foldTarget !== undefined) {
               foldChev.innerHTML = frontFoldOn ? FOLD_SVG_RIGHT : FOLD_SVG_LEFT
@@ -1796,25 +1785,10 @@
               lastLayoutKey = layoutKey
               /* 当前会话所在区被显示开关关掉时保底单显（阶段一就带上，绝不因裁剪消失）。 */
               const currentZone = currentTabId === undefined ? undefined : zoneOf(currentTabId)
-              const baseR = currentZone === 'running' ? [currentTabId] : []
-              const baseU = currentZone === 'unread' ? [currentTabId] : []
-              const baseB = currentZone === 'read' ? [currentTabId] : []
-              /* 阶段一：运行区+完成区全员（缩字 5→1，仍不够按
-                 「完成区尾→运行区尾」省略，当前绝不省）。分区显示开关：
-                 关 = 该区非固定成员不进条子（固定恒显，当前经 base* 兜底）。 */
-              let runIds = tabsShowRun ? zoneRun : [...new Set([...pinnedIds, ...baseR])]
-              let unreadIds = tabsShowUnread ? zoneUnread : baseU
-              /* 前排折起（双箭头开关，嵌套规则）：固定 → 只收「安静的固定」
-                 （固定 × 运行中 / 未读 / 当前 恒显不折）；运行中 → 整区收起
-                 但固定恒显（当前 baseR 保底）；未读 → 同理 baseU。当前会话
-                 绝不被折（与「永不折叠」承诺一致）。 */
-              if (frontFoldOn && foldTarget === 'pinned') {
-                runIds = runIds.filter(id => id === currentTabId || !pinnedSet.has(id) || pinnedActive(id))
-              } else if (frontFoldOn && foldTarget === 'running') {
-                runIds = [...new Set([...pinnedIds, ...baseR])]
-              } else if (frontFoldOn && foldTarget === 'unread') {
-                unreadIds = baseU
-              }
+              let { runIds, unreadIds, baseB } = tabsLogic.applyZoneAndFoldFilters({
+                zoneRun, zoneUnread, pinnedIds, pinnedSet, currentTabId, currentZone,
+                tabsShowRun, tabsShowUnread, frontFoldOn, foldTarget, isPinnedActive: pinnedActive,
+              })
               let labelLen = 6
               while (labelLen > 1 && !fitZones(labelLen, runIds, unreadIds, baseB)) labelLen -= 1
               if (!fitZones(labelLen, runIds, unreadIds, baseB)) {
@@ -2052,6 +2026,8 @@
               bellBadge.hidden = true
               bellButton.title = runningCount > 0 ? '通知中心 · ' + String(runningCount) + ' 个运行中' : '通知中心'
             }
+            /* 发布实时计数供外层远程切换胶囊采样穿透显示。 */
+            root.dataset.ctbAlert = String(pendingCount) + ',' + String(unreadCount) + ',' + String(runningCount)
             if (monitorPanel.hidden) return
             monitorPanel.textContent = ''
             const head = document.createElement('div')
@@ -2155,10 +2131,12 @@
           window.addEventListener('blur', scheduleRenderTabs)
           window.addEventListener('focus', onWinFocusTabs)
           let stopTabsWorkspaces
+          let stopWsListSync
           try {
             const workspaces = ctx.get('workspaces')
             if (workspaces?.list?.subscribe !== undefined) {
               stopTabsWorkspaces = workspaces.list.subscribe(scheduleRenderTabs)
+              stopWsListSync = workspaces.list.subscribe(updateWsButton)
             }
           } catch { /* workspaces 服务不可用：跳过订阅 */ }
           const stopTabsList = ctx.sessions.list.subscribe(scheduleRenderTabs)
@@ -2173,93 +2151,83 @@
              官方标题菜单右侧。 */
           let observedSidebar = null
           const findSidebarEl = () => {
-            /* 官方侧栏列：哈希前缀 + 语义后缀 sidebarCol（本插件既有的
-               logoRow 同款策略），aside / logoRow 父级作旧版兜底。 */
-            const col = document.querySelector('[class*="sidebarCol"]')
-            if (col !== null) return col
-            const aside = document.querySelector('aside')
-            if (aside !== null) return aside
-            const logo = document.querySelector('[class*="logoRow"]')
-            return logo?.parentElement ?? null
+            /* 官方侧栏列：优先挑在场且已布局出宽度的元素，防命中隐藏占位列。 */
+            const candidates = [
+              ...document.querySelectorAll('[class*="sidebarCol"]'),
+              ...document.querySelectorAll('aside'),
+              document.querySelector('[class*="logoRow"]')?.parentElement,
+            ]
+            let fallback = null
+            for (const el of candidates) {
+              if (el === null || el === undefined || !el.isConnected) continue
+              if (fallback === null) fallback = el
+              if (el.getBoundingClientRect().width > 0) return el
+            }
+            return fallback
           }
           const sidebarResizeObserver = new ResizeObserver(() => { placeTabs() })
           const placeTabs = () => {
+            let menuLeft = 56
+            let collapsedLeft
             if (mode !== 'desktop') {
-              /* 浏览器 / PWA：无官方 Windows 菜单锚点。对齐策略与桌面版一致：
-                 侧栏展开 → 首个 tab 左缘贴主内容区左缘（越过卡片圆角 +16），
-                 wsButton 右缘紧贴侧栏右缘（随侧栏宽度联动滑动）；侧栏折叠 →
-                 贴官方 --dsh-windows-menu-start 让位侧栏开关/新建按钮。
-                 侧栏尚未渲染时返回 false 交给重试循环（400ms × 8s），
-                 避免 SPA 首帧拿到 null 就把标签条钉死在初始位置。 */
-              let menuLeft = 56
               try {
                 const raw = getComputedStyle(document.documentElement)
                   .getPropertyValue('--dsh-windows-menu-start').trim()
                 menuLeft = (parseFloat(raw) || 48) + 8
               } catch { /* 忽略 */ }
-              if (!leftCollapsed()) {
-                const sidebarEl = findSidebarEl()
-                if (sidebarEl === null) return false /* 未渲染 → 重试 */
-                if (observedSidebar !== sidebarEl) {
-                  if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
-                  sidebarResizeObserver.observe(sidebarEl)
-                  observedSidebar = sidebarEl
-                }
-                const sRect = sidebarEl.getBoundingClientRect()
-                if (sRect.width > 0) {
-                  /* 工作区右缘贴侧栏右缘（垫在侧栏顶带，按左侧余量动态放宽
-                     区名宽度）；折叠开关左缘对齐侧栏右缘；tab 视口接续。 */
-                  const sidebarRight = Math.round(sRect.right)
-                  const availWs = Math.max(80, sidebarRight - menuLeft - 8)
-                  wsButton.style.maxWidth = availWs + 'px'
-                  const wsSpan = (wsButton.offsetWidth || 120) + 8
-                  tabsStrip.style.left = Math.max(menuLeft, sidebarRight - wsSpan) + 'px'
-                  return true
-                }
-              }
-              wsButton.style.maxWidth = '140px'
-              tabsStrip.style.left = menuLeft + 'px'
+              collapsedLeft = menuLeft + 'px'
+            } else {
+              const host = document.querySelector('[data-windows-menu]')
+              if (host === null) return false
+              const rect = host.getBoundingClientRect()
+              const raw = getComputedStyle(document.documentElement)
+                .getPropertyValue('--dsh-windows-menu-start').trim()
+              const base = parseFloat(raw) || 48
+              const offset = Math.ceil(rect.right - base + 8)
+              menuLeft = Math.ceil(rect.right + 8)
+              collapsedLeft = 'calc(var(--dsh-windows-menu-start, 48px) + ' + offset + 'px)'
+            }
+            if (leftCollapsed()) {
+              const pos = tabsLogic.computeTabsLeft({ collapsed: true, menuLeft, collapsedLeft })
+              wsButton.style.maxWidth = pos.maxWidth
+              tabsStrip.style.left = pos.left
               return true
             }
-            const host = document.querySelector('[data-windows-menu]')
-            if (host === null) return false
-            const rect = host.getBoundingClientRect()
-            const raw = getComputedStyle(document.documentElement)
-              .getPropertyValue('--dsh-windows-menu-start').trim()
-            const base = parseFloat(raw) || 48
-            const offset = Math.ceil(rect.right - base + 8)
-            const menuLeft = Math.ceil(rect.right + 8)
-            if (!leftCollapsed()) {
-              const sidebarEl = findSidebarEl()
-              if (sidebarEl !== null) {
-                if (observedSidebar !== sidebarEl) {
-                  if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
-                  sidebarResizeObserver.observe(sidebarEl)
-                  observedSidebar = sidebarEl
-                }
-                const sRect = sidebarEl.getBoundingClientRect()
-                if (sRect.width > 0) {
-                  /* 工作区右缘贴侧栏右缘（垫在侧栏顶带，按左侧余量放宽）；
-                     折叠开关左缘对齐侧栏右缘；tab 视口接续排布。 */
-                  const sidebarRight = Math.round(sRect.right)
-                  const availWs = Math.max(80, sidebarRight - menuLeft - 8)
-                  wsButton.style.maxWidth = availWs + 'px'
-                  const wsSpan = (wsButton.offsetWidth || 120) + 8
-                  tabsStrip.style.left = Math.max(menuLeft, sidebarRight - wsSpan) + 'px'
-                  return true
-                }
-              }
+            if (observedSidebar !== null && !observedSidebar.isConnected) observedSidebar = null
+            const sidebarEl = findSidebarEl()
+            if (sidebarEl === null) return false
+            if (observedSidebar !== sidebarEl) {
+              if (observedSidebar !== null) sidebarResizeObserver.unobserve(observedSidebar)
+              sidebarResizeObserver.observe(sidebarEl)
+              observedSidebar = sidebarEl
             }
-            wsButton.style.maxWidth = '140px'
-            tabsStrip.style.left = 'calc(var(--dsh-windows-menu-start, 48px) + ' + offset + 'px)'
+            const sRect = sidebarEl.getBoundingClientRect()
+            if (sRect.width <= 0) return false
+            const sidebarRight = Math.round(sRect.right)
+            const wsVisible = !wsButton.hasAttribute('data-ctb-feat-off') && wsButton.offsetParent !== null
+            if (wsVisible) {
+              wsButton.style.maxWidth = Math.max(80, sidebarRight - menuLeft - 8) + 'px'
+            }
+            const wsWidth = wsVisible ? wsButton.getBoundingClientRect().width : 0
+            const pos = tabsLogic.computeTabsLeft({
+              sidebarRight, menuLeft, wsVisible, wsWidth, collapsed: false, collapsedLeft,
+            })
+            if (pos === null) return false
+            wsButton.style.maxWidth = pos.maxWidth
+            tabsStrip.style.left = pos.left
             return true
           }
+          /* 先把 tabsStrip 挂进 DOM，placeTabs 才能拿到真实 wsButton 宽度与偏移。 */
+          document.body.appendChild(tabsStrip)
+          document.body.appendChild(tabCtxMenu)
+          window.__dshCtbPlaceTabs = placeTabs
           let tabsRetry
           let tabsRetryStop
           if (!placeTabs()) {
             tabsRetry = setInterval(() => { if (placeTabs()) { clearInterval(tabsRetry); tabsRetry = undefined } }, 400)
             tabsRetryStop = setTimeout(() => { if (tabsRetry !== undefined) { clearInterval(tabsRetry); tabsRetry = undefined }; tabsRetryStop = undefined }, 8000)
           }
+          const placeTabsRaf = requestAnimationFrame(() => { placeTabs() })
           /* 官方菜单随侧边栏开合移动（位置变、尺寸不变，ResizeObserver 捕捉不到）：
              监听 frame 折叠属性 + html 内联变量，短促多次重定位兜住动画。 */
           const burstTimers = new Set()
@@ -2269,11 +2237,18 @@
               burstTimers.add(t)
             }
           }
-          const menuVarObserver = new MutationObserver(placeTabsBurst)
-          menuVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+          let syncTabsRightRef = null
+          const menuVarObserver = new MutationObserver(() => {
+            placeTabsBurst()
+            syncTabsRightRef?.()
+          })
+          menuVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-ctb-wco-inset'] })
           const tabsObserver = new ResizeObserver(() => { placeTabs() })
           const menuHost = document.querySelector('[data-windows-menu]')
           if (menuHost !== null) tabsObserver.observe(menuHost)
+          const wsBtnResizeObserver = new ResizeObserver(() => { placeTabs() })
+          wsBtnResizeObserver.observe(wsButton)
+          window.addEventListener('resize', placeTabs)
           /* 视口宽变化（窗口缩放/控件条移动/折叠开关显隐）→ 重新自适应排布。 */
           const tabsStripObserver = new ResizeObserver(() => { scheduleRenderTabs() })
           tabsStripObserver.observe(tabsViewport)
@@ -2284,8 +2259,6 @@
             tabsViewport.scrollLeft += event.deltaY
           }
           tabsViewport.addEventListener('wheel', onTabsWheel, { passive: false })
-          document.body.appendChild(tabsStrip)
-          document.body.appendChild(tabCtxMenu)
 
           /* ---- 命令面板（Ctrl+Shift+P）& Prompt 片段库（Ctrl+Shift+K）---- */
           const matchQuery = (text, q) => {
@@ -2327,7 +2300,7 @@
             try { snippets.closePopover() } catch { /* 忽略 */ }
             /* feat 指向所属功能开关：关闭的功能不进命令列表。 */
             const commands = [
-              { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', feat: 'outline', run: () => toggleOutline() },
+              { title: '打开 / 收起对话大纲', hint: 'Ctrl+Shift+O', feat: 'outline', run: () => outline.toggle() },
               { title: '问答折叠：全部折叠（轮次概览）', hint: '折叠', feat: 'chat-fold', run: () => {
                 const n = window.__dshChatFold?.collapseAll() ?? 0
                 showToast(n > 0 ? '已折叠 ' + String(n) + ' 轮（点预览行展开单轮）' : '当前会话没有可折叠的轮次')
@@ -2452,506 +2425,10 @@
             }
           }
 
-          /* ---- 对话大纲（左缘「大纲」栏：悬停速览 / 点击常驻 + Ctrl+Shift+O）----
-             把手贴聊天列左缘：折叠态悬停即浮出速览（移开自动收回），点击把手 /
-             Ctrl+Shift+O 常驻展开。展开的面板全高、贴聊天列左缘（盖住把手位置），
-             头部按钮语境化——速览态「常驻」固定、常驻态 « 收起。一问一答：
-             每组默认只显示「用户提问 + 最后一条 AI 回答」两条，中间的过程
-             步骤折叠为「N 个过程」行（点击展开全部）；首条用户消息之前
-             的轮次作顶层条目；过滤时自动展开只显示命中。 */
-          const outlineRail = document.createElement('button')
-          outlineRail.type = 'button'
-          outlineRail.className = 'dsh-ctb-outline-rail'
-          outlineRail.title = '对话大纲（Ctrl+Shift+O）：悬停速览，点击常驻开关'
-          outlineRail.innerHTML = '<span>大</span><span>纲</span>'
-          const outlinePanel = document.createElement('div')
-          outlinePanel.className = 'dsh-ctb-outline-panel'
-          outlinePanel.hidden = true
-          let outlinePinned = false
-          let outlinePeek = false
-          let outlineCodeOnly = false
-          let outlineQuery = ''
-          /* 常驻嵌入：面板宽 272px（= client.styles.js 的面板宽），
-             常驻时给聊天滚动列写 margin-left 让位——官方 .scrollBody 是
-             flex 列的拉伸子项，margin 即收窄整列（视图 + composer 一起
-             右移，与官方左右侧栏同一伸缩模式），面板落在让出的沟槽里，
-             不再遮挡正文；速览仍是浮层。React 重挂载会带来无 margin 的
-             新元素：syncOutlineChat 每帧补写（同值写入是样式系统 no-op）。 */
-          const OUTLINE_DOCK_W = 272
-          const applyOutlineDock = () => {
-            try {
-              const scrollEl = document.querySelector('[data-conversation-scroll]')
-              if (scrollEl === null) return
-              scrollEl.style.marginLeft = outlinePinned ? OUTLINE_DOCK_W + 'px' : ''
-            } catch { /* 忽略 */ }
-          }
-          /* 聊天在场门控：大纲是会话视图的附属 UI——路由切到无聊天 DOM 的
-             界面（设置页 / 插件市场等）时把手与面板整体隐藏，回到聊天
-             界面自动恢复（常驻态原样回来）。远程换心视图不受影响（webview
-             层 1145/1146 本就盖过把手 1140）。body 结构观察器 + rAF 合并：
-             每帧至多一次 querySelector（约 0.2ms），流式期间无感。 */
-          let outlineChatOn = true
-          let outlineChatQueued = false
-          /* 放置自愈状态（声明提前：syncOutlineChat 在初始化即被调用）。
-             outlineBoundScrollEl = 已绑 ResizeObserver 的聊天滚动节点；
-             侧栏节点记在 observedOutlineSidebar（trackOutlinePlace 赋值）。 */
-          let outlineBoundScrollEl = null
-          let outlineTrackQueued = false
-          let observedOutlineSidebar = null
-          /* 轮次属主 key（data-conversation-session）：面板可见时对比它，
-             换会话即自动重渲染大纲列表（此前需手动点刷新或重开面板）。 */
-          let outlineSessionKey = undefined
-          /* 换会话稳态追渲染：官方切会话分两步——先原地翻
-             data-conversation-session 属主属性，Views 再异步回放历史行
-             （openState=loading 阶段）。属主 key 消费那一刻 DOM 里往往
-             还没有行，首渲染常是空 / 全置灰列表，行落地后 key 已不变，
-             旧逻辑就此卡死不刷新。这里在换会话 / 开面板后开一个短稳态
-             窗口：窗口内随 body 变更对「行签名」（属主 + 轮次号序列），
-             真有新行落地才重建列表——流式文本不进签名，稳态零成本。 */
-          let outlineSettleTimers = []
-          let outlineSettleUntil = 0
-          let outlineRenderedSig = null
-          const outlineTurnSignature = () => {
-            try {
-              const parts = []
-              for (const el of document.querySelectorAll('[data-chat-turn]')) {
-                parts.push(el.getAttribute('data-chat-turn') ?? '')
-              }
-              return (outlineSessionKey ?? '') + '|' + parts.join(',')
-            } catch { return null }
-          }
-          const renderOutlineIfChanged = () => {
-            if (outlinePanel.hidden) return
-            if (outlineTurnSignature() === outlineRenderedSig) return
-            renderOutlinePanel()
-          }
-          const scheduleOutlineSettle = () => {
-            for (const t of outlineSettleTimers) clearTimeout(t)
-            outlineSettleTimers = []
-            outlineSettleUntil = Date.now() + 10000
-            /* 兜底节拍：窗口内的 body 变更观察器本就逐帧对签名，定时器只
-               兜「行到了但观察器没被唤醒」的边角（长会话慢回放也接得住）。 */
-            for (const delay of [600, 2000, 5000, 9000]) {
-              outlineSettleTimers.push(window.setTimeout(renderOutlineIfChanged, delay))
-            }
-          }
-          const syncOutlineChat = () => {
-            outlineChatQueued = false
-            const scrollEl = document.querySelector('[data-conversation-scroll]')
-            const on = scrollEl !== null
-            /* 图表画廊兼容：dsh-diagram-view 的全屏画廊层 z-index ≈100，低于
-               本面板 1080——画廊打开时大纲（把手 + 面板）整体隐身，关闭即恢复。
-               画廊元素的挂载 / 卸载本身就是 body 变更，会被本观察器捕获，
-               无需新增监听。 */
-            try {
-              root.toggleAttribute('data-ctb-gallery-on',
-                document.querySelector('.dsh-diagram-view-gallery') !== null)
-            } catch { /* 忽略 */ }
-            /* 常驻嵌入自愈：换会话 / React 重挂载带来新的无 margin 元素时补写。 */
-            if (on && outlinePinned) scrollEl.style.marginLeft = OUTLINE_DOCK_W + 'px'
-            /* 放置自愈：React 重挂载会替换 conversation DOM / 侧栏节点，已绑的
-               ResizeObserver 挂在旧节点上永远不再触发——把手就滞留旧位（侧栏
-               展开后像「跑进侧栏最左边」）。检测换节点 / 侧栏失联 → rAF 换绑
-               + 重定位（初始化调用走 rAF，此刻 trackOutlinePlace 必已就绪）。 */
-            if (on && !outlineTrackQueued
-              && (outlineBoundScrollEl !== scrollEl
-                || (observedOutlineSidebar !== null && !observedOutlineSidebar.isConnected))) {
-              outlineTrackQueued = true
-              requestAnimationFrame(() => { outlineTrackQueued = false; trackOutlinePlace() })
-            }
-            /* 会话切换自刷新：本函数本就随 body 变更 rAF 合并运行，key 对比
-               保证只在真正换会话时走一次 renderOutlinePanel，稳态零成本。
-               过滤状态一并清空——新会话不该继承旧会话的过滤词。
-               新会话的历史行是异步回放的：首渲染常赶在行落地之前，随开
-               稳态追渲染窗口（见 scheduleOutlineSettle）接住后续行。 */
-            if (on && !outlinePanel.hidden
-              && (document.querySelector('[data-conversation-content]')
-                ?.getAttribute('data-conversation-session') ?? '') !== outlineSessionKey) {
-              resetOutlineFilter()
-              renderOutlinePanel()
-              scheduleOutlineSettle()
-            } else if (!on) {
-              outlineSessionKey = undefined
-            } else if (!outlinePanel.hidden && Date.now() < outlineSettleUntil) {
-              renderOutlineIfChanged()
-            }
-            if (on === outlineChatOn) return
-            outlineChatOn = on
-            outlineRail.toggleAttribute('data-no-chat', !on)
-            outlinePanel.toggleAttribute('data-no-chat', !on)
-          }
-          const outlineRouteObserver = new MutationObserver(() => {
-            if (outlineChatQueued) return
-            outlineChatQueued = true
-            requestAnimationFrame(syncOutlineChat)
+          /* ---- 对话大纲（左缘「大纲」栏：委托 client.outline.js）---- */
+          const outline = outlineMod.mount({
+            ctx, settings, root, collectConversationTurns, matchQuery, findSidebarEl, showToast,
           })
-          /* childList 之外再盯 data-conversation-session 属性本身：官方切会话
-             是 React 原地改属性（不换节点），两个无行会话互切时可以没有
-             任何结构变更——只看 childList 会漏掉这次换会话。attributeFilter
-             收窄到唯一属性，属性观察零噪音，仍走同一 rAF 合并。 */
-          outlineRouteObserver.observe(document.body, {
-            childList: true, subtree: true,
-            attributes: true, attributeFilter: ['data-conversation-session'],
-          })
-          syncOutlineChat()
-          /* 官方 turnOutline 投影（dsh-session-turn-outline 宿主全量计算）：
-             每轮 {turn, seq, prompt, response}、升序，含未加载进 DOM 的旧轮。
-             与 subagentCatalog 同通道（projectionsBySession[sid].values）。
-             渲染时机不变（打开 / 切会话 / 过滤时读一次快照）；缺投影时触发
-             一次补算，落地后由下方等待订阅补渲染一次——只在等待期间看
-             投影是否真的到了，流式列表更新不放大渲染频率。 */
-          let outlineProjPending = false
-          const outlineProjRefreshed = new Set()
-          const readTurnOutline = (sid) => {
-            try {
-              const value = ctx.sessions.list.getSnapshot()
-                ?.projectionsBySession?.[sid]?.values?.turnOutline
-              if (Array.isArray(value)) return value
-            } catch { /* 服务不可用：仅 DOM 采集 */ }
-            return undefined
-          }
-          const stopOutlineProj = ctx.sessions.list.subscribe(() => {
-            if (!outlineProjPending || outlinePanel.hidden) return
-            if (readTurnOutline(outlineSessionKey) !== undefined) renderOutlinePanel()
-          })
-          /* 展开状态只记内存（WeakSet 挂在轮次元素上）：默认一问一答（过程
-              折叠），点开过的轮次展开全部步骤；换会话 / 重载恢复默认。 */
-          const outlineExpanded = new WeakSet()
-          const outlinePreview = (text, n) => text.replace(/\s+/g, ' ').slice(0, n)
-          const renderOutlinePanel = () => {
-            if (outlinePanel.hidden) return
-            const listEl = outlinePanel.querySelector('.dsh-ctb-outline-list')
-            if (listEl === null) return
-            /* 记录轮次属主：syncOutlineChat 靠对比它感知会话切换。 */
-            outlineSessionKey = document.querySelector('[data-conversation-content]')
-              ?.getAttribute('data-conversation-session') ?? ''
-            const rows = collectConversationTurns()
-            const groups = []
-            for (const t of rows) {
-              const last = groups[groups.length - 1]
-              if (t.role === 'user') groups.push({ head: t, children: [] })
-              else if (last !== undefined) last.children.push(t)
-              else groups.push({ head: null, children: [t] })
-            }
-            /* turnOutline 投影合并（接法 A）：DOM 轮次号集合之外的投影条目
-               = 未加载轮（聊天窗口是日志尾部，窗口外基本是更早轮）。渲染为
-               置灰预览行——只有问/答摘要，不可跳转（按 seq 翻页加载是
-               ChatView 内部行为，无插件入口）。 */
-            const projection = outlineSessionKey === '' ? undefined : readTurnOutline(outlineSessionKey)
-            outlineProjPending = false
-            const loadedTurns = new Set()
-            for (const t of rows) {
-              const n = Number(t.turn)
-              if (Number.isSafeInteger(n) && n >= 0) loadedTurns.add(n)
-            }
-            let maxLoaded = -Infinity
-            for (const n of loadedTurns) {
-              if (n > maxLoaded) maxLoaded = n
-            }
-            const unloadedOlder = []
-            const unloadedNewer = []
-            if (projection !== undefined) {
-              outlineProjRefreshed.delete(outlineSessionKey)
-              for (const e of projection) {
-                const n = e?.turn
-                if (!Number.isSafeInteger(n) || n < 0 || loadedTurns.has(n)) continue
-                if (outlineCodeOnly) continue /* 投影无代码信息：含代码过滤下不参与 */
-                const prompt = typeof e.prompt === 'string' ? e.prompt : ''
-                const response = typeof e.response === 'string' ? e.response : ''
-                if (outlineQuery !== '' && !matchQuery(prompt + ' ' + response, outlineQuery)) continue
-                if (maxLoaded >= 0 && n > maxLoaded) unloadedNewer.push(e)
-                else unloadedOlder.push(e)
-              }
-            } else if (outlineSessionKey !== '' && !outlineProjRefreshed.has(outlineSessionKey)) {
-              outlineProjRefreshed.add(outlineSessionKey)
-              outlineProjPending = true
-              try { void ctx.sessions.refreshProjections(outlineSessionKey).catch(() => {}) } catch { /* 忽略 */ }
-            }
-            listEl.replaceChildren()
-            const filtering = outlineQuery !== '' || outlineCodeOnly
-            const match = t => (!outlineCodeOnly || t.hasCode) && (outlineQuery === '' || matchQuery(t.text, outlineQuery))
-            const gotoTurn = (t) => {
-              /* 轮次概览中先展开该轮，隐藏行才能滚动定位。 */
-              try { window.__dshChatFold?.revealTurn?.(t.el) } catch { /* 概览未启用无妨 */ }
-              t.el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-              const prevOutline = t.el.style.outline
-              t.el.style.outline = '1.5px solid var(--dsw-alias-state-business-primary)'
-              setTimeout(() => { t.el.style.outline = prevOutline }, 1200)
-              /* 速览模式点完即收；常驻模式保持展开继续浏览。 */
-              if (!outlinePinned) { outlinePeek = false; applyOutlineOpen() }
-            }
-            /* 未加载轮段渲染：投影契约升序，旧轮段排列表最前（加载窗口是
-               日志尾部）；过滤词命中同样参与（投影层先匹配，零 DOM 成本）。 */
-            const renderUnloaded = (entries, label) => {
-              if (entries.length === 0) return
-              const sec = document.createElement('div')
-              sec.className = 'dsh-ctb-outline-sec'
-              sec.textContent = label
-              listEl.appendChild(sec)
-              for (const e of entries) {
-                const prompt = typeof e.prompt === 'string' ? e.prompt : ''
-                const response = typeof e.response === 'string' ? e.response : ''
-                const btn = document.createElement('button')
-                btn.type = 'button'
-                btn.className = 'dsh-ctb-outline-item dsh-ctb-outline-unloaded'
-                const num = document.createElement('span')
-                num.className = 'dsh-ctb-outline-idx'
-                num.textContent = '#' + String(e.turn)
-                const txt = document.createElement('span')
-                txt.className = 'dsh-ctb-outline-txt'
-                txt.textContent = outlinePreview(prompt !== '' ? prompt : response !== '' ? response : '第 ' + String(e.turn) + ' 轮', 48)
-                btn.append(num, txt)
-                const tip = []
-                if (prompt !== '') tip.push('问：' + prompt)
-                if (response !== '') tip.push('答：' + response)
-                btn.title = tip.join('\n') + (tip.length > 0 ? '\n' : '') + '未加载轮：在聊天中向上翻页加载后可跳转'
-                btn.addEventListener('click', () => showToast('该轮尚未加载——在聊天中向上翻页加载后再跳转'))
-                listEl.appendChild(btn)
-              }
-            }
-            renderUnloaded(unloadedOlder, '更早 · 未加载')
-            let userNo = 0
-            let shown = 0
-            for (const g of groups) {
-              if (g.head !== null) userNo += 1
-              const headHit = g.head !== null && match(g.head)
-              const kidHits = g.children.filter(match)
-              if (filtering && !headHit && kidHits.length === 0) continue
-              shown += 1
-              /* 展开键：有头用头元素，无头组（压缩 / 上下文前缀）用首行元素——
-                 无头组不再默认整组展开（那是「所有 step 都列出来」的另一条
-                 来路），与有头组同一套折叠语义。 */
-              const expandKey = g.head !== null ? g.head.el : g.children[0]?.el
-              const expanded = filtering ? true : (expandKey !== undefined && outlineExpanded.has(expandKey))
-              /* 一问一答：默认只显示「最后一条 AI 回答」，其余为过程步骤。 */
-              let lastAnswer = -1
-              for (let i = g.children.length - 1; i >= 0; i -= 1) {
-                if (g.children[i].role === 'assistant') { lastAnswer = i; break }
-              }
-              const stepsCount = g.children.length - (lastAnswer >= 0 ? 1 : 0)
-              /* 头行：有头 = 提问；无头组（压缩 / 上下文 / 系统前缀行）= ⋯ 前缀行，
-                 同样可点击跳转、可折叠——不再默认整组平铺。 */
-              if (g.head !== null || g.children.length > 0) {
-                const headless = g.head === null
-                const headTarget = headless ? g.children[0] : g.head
-                const head = document.createElement('div')
-                head.className = 'dsh-ctb-outline-ghead'
-                head.setAttribute('role', 'button')
-                if (expandKey !== undefined) {
-                  const caret = document.createElement('button')
-                  caret.type = 'button'
-                  caret.className = 'dsh-ctb-outline-caret'
-                  caret.textContent = expanded ? '▾' : '▸'
-                  caret.title = expanded ? '收起过程步骤（只看问答）' : '展开全部过程步骤'
-                  caret.addEventListener('click', (e) => {
-                    e.stopPropagation()
-                    if (outlineExpanded.has(expandKey)) outlineExpanded.delete(expandKey)
-                    else outlineExpanded.add(expandKey)
-                    renderOutlinePanel()
-                  })
-                  head.appendChild(caret)
-                }
-                const num = document.createElement('span')
-                num.className = 'dsh-ctb-outline-idx'
-                num.textContent = headless ? '⋯' : '#' + String(userNo)
-                const txt = document.createElement('span')
-                txt.className = 'dsh-ctb-outline-txt'
-                txt.textContent = outlinePreview(headTarget.text, 48)
-                head.append(num, txt)
-                head.addEventListener('click', () => gotoTurn(headTarget))
-                listEl.appendChild(head)
-              }
-              const renderKid = (t, wrap) => {
-                const btn = document.createElement('button')
-                btn.type = 'button'
-                btn.className = 'dsh-ctb-outline-item'
-                const dot = document.createElement('span')
-                dot.className = 'dsh-ctb-outline-bullet'
-                dot.textContent = '·'
-                const txt = document.createElement('span')
-                txt.className = 'dsh-ctb-outline-txt'
-                txt.textContent = outlinePreview(t.text, 64)
-                btn.append(dot, txt)
-                if (t.hasCode) {
-                  const badge = document.createElement('span')
-                  badge.className = 'dsh-ctb-outline-code'
-                  badge.textContent = '</>'
-                  btn.appendChild(badge)
-                }
-                btn.addEventListener('click', () => gotoTurn(t))
-                wrap.appendChild(btn)
-              }
-              const kidsWrap = document.createElement('div')
-              kidsWrap.className = 'dsh-ctb-outline-kids'
-              if (filtering) {
-                for (const t of kidHits) renderKid(t, kidsWrap)
-              } else if (expanded) {
-                for (const t of g.children) renderKid(t, kidsWrap)
-              } else {
-                /* 一问一答默认态：「N 个过程」折叠行 + 最后一条回答。 */
-                if (stepsCount > 0) {
-                  const steps = document.createElement('button')
-                  steps.type = 'button'
-                  steps.className = 'dsh-ctb-outline-steps'
-                  steps.textContent = '▸ ' + String(stepsCount) + ' 个过程'
-                  steps.title = '展开全部过程步骤'
-                  steps.addEventListener('click', () => {
-                    if (expandKey !== undefined) outlineExpanded.add(expandKey)
-                    renderOutlinePanel()
-                  })
-                  kidsWrap.appendChild(steps)
-                }
-                if (lastAnswer >= 0) renderKid(g.children[lastAnswer], kidsWrap)
-              }
-              if (kidsWrap.childElementCount > 0) listEl.appendChild(kidsWrap)
-            }
-            renderUnloaded(unloadedNewer, '更新 · 未加载')
-            if (shown === 0 && unloadedOlder.length === 0 && unloadedNewer.length === 0) {
-              const empty = document.createElement('div')
-              empty.className = 'mempty'
-              empty.style.cssText = 'font-size:12px;color:var(--dsw-alias-label-tertiary);text-align:center;padding:20px 8px;'
-              empty.textContent = groups.length === 0 ? '当前会话暂无轮次' : '无匹配轮次'
-              listEl.appendChild(empty)
-            }
-            /* 记录本次渲染的行签名：稳态追渲染窗口靠它去重，避免无新行时
-               反复重建列表（见 renderOutlineIfChanged）。 */
-            outlineRenderedSig = outlineTurnSignature()
-          }
-          outlinePanel.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话大纲</span><button type="button" class="mclear" title="收起（Esc）">«</button></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
-          const outlineInput = outlinePanel.querySelector('input')
-          const outlineCodeBtn = outlinePanel.querySelector('.code-btn')
-          outlineInput.addEventListener('input', () => { outlineQuery = outlineInput.value; renderOutlinePanel() })
-          outlineCodeBtn.addEventListener('click', () => {
-            outlineCodeOnly = !outlineCodeOnly
-            outlineCodeBtn.toggleAttribute('data-on', outlineCodeOnly)
-            renderOutlinePanel()
-          })
-          outlinePanel.querySelector('.ref-btn').addEventListener('click', renderOutlinePanel)
-          /* 过滤状态不粘滞：面板关闭 / 换会话即清空——大纲重新打开永远回到
-             干净的一问一答默认态（残留过滤曾让列表以全展开态渲染，看起来
-             就是「所有 step 都列出来」）。 */
-          const resetOutlineFilter = () => {
-            outlineQuery = ''
-            outlineCodeOnly = false
-            outlineInput.value = ''
-            outlineCodeBtn.removeAttribute('data-on')
-          }
-          const outlineToggleBtn = outlinePanel.querySelector('.mclear')
-          /* 惰性闭包：toggleOutline 在下方才定义（TDZ），点击时才求值。 */
-          outlineToggleBtn.addEventListener('click', () => toggleOutline())
-          /* 面板全高：常驻时贴在聊天列让出的沟槽里（顶到滚动区顶、底到窗口
-              底），速览时浮在聊天左缘盖住把手位置；把手只在收起态露出。
-             位置跟随侧边栏（同工作区按钮 wsButton 的定位策略，三件套）：
-             ① ResizeObserver 观察官方侧栏元素本体（拖宽逐帧触发）；
-             ② MutationObserver 观察 html/body 内联变量与 class——侧栏
-                开合时「位置变、尺寸不变」，ResizeObserver 捕捉不到，变量先变；
-             ③ 0/150/350/800ms 短促多次重定位，兜住开合动画的中间帧与慢尾巴。
-             findSidebarEl 复用标签条定位的同一发现器（sidebarCol → aside
-             → logoRow 父级），侧栏 DOM 重建时自动换绑。 */
-          const outlineSidebarObserver = new ResizeObserver(() => { syncOutlinePlace() })
-          const outlineBurst = () => {
-            for (const delay of [0, 150, 350, 800]) {
-              window.setTimeout(() => { syncOutlinePlace() }, delay)
-            }
-          }
-          const outlineVarObserver = new MutationObserver(outlineBurst)
-          outlineVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
-          try { outlineVarObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] }) } catch { /* 忽略 */ }
-          const syncOutlinePlace = () => {
-            let railLeft = 10
-            let panelLeft = 8
-            let panelTop = 56
-            const scrollEl = document.querySelector('[data-conversation-scroll]')
-            if (scrollEl !== null) {
-              const rect = scrollEl.getBoundingClientRect()
-              if (rect.width > 0) {
-                railLeft = Math.max(6, Math.round(rect.left + 6))
-                /* 常驻嵌入：rect.left 已含让位 margin，减去面板宽 = 让出的
-                   沟槽左缘（贴侧栏右缘）；速览浮层仍贴聊天列左缘。 */
-                panelLeft = Math.max(0, Math.round(rect.left) - (outlinePinned ? OUTLINE_DOCK_W : 0))
-                panelTop = Math.max(0, Math.round(rect.top))
-              }
-            }
-            outlineRail.style.left = railLeft + 'px'
-            outlinePanel.style.left = panelLeft + 'px'
-            outlinePanel.style.top = panelTop + 'px'
-          }
-          let outlineResizeObserver = null
-          const trackOutlinePlace = () => {
-            syncOutlinePlace()
-            try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
-            const scrollEl = document.querySelector('[data-conversation-scroll]')
-            if (scrollEl !== null && typeof ResizeObserver === 'function') {
-              outlineResizeObserver = new ResizeObserver(syncOutlinePlace)
-              outlineResizeObserver.observe(scrollEl)
-            }
-            outlineBoundScrollEl = scrollEl
-            const sidebarEl = findSidebarEl()
-            if (sidebarEl !== null && observedOutlineSidebar !== sidebarEl) {
-              if (observedOutlineSidebar !== null) outlineSidebarObserver.unobserve(observedOutlineSidebar)
-              outlineSidebarObserver.observe(sidebarEl)
-              observedOutlineSidebar = sidebarEl
-            }
-          }
-          const applyOutlineOpen = () => {
-            const visible = outlinePinned || outlinePeek
-            outlinePanel.hidden = !visible
-            outlinePanel.toggleAttribute('data-peek', outlinePeek && !outlinePinned)
-            /* 常驻 = 嵌入侧栏：根标 + 聊天列让位 margin 一起落地；收起即还原。 */
-            root.toggleAttribute('data-ctb-outline-embed', outlinePinned)
-            applyOutlineDock()
-            /* 面板盖住把手位置：展开时把手隐身，收起即复位（悬停区域随之换成面板）。 */
-            outlineRail.style.visibility = visible ? 'hidden' : ''
-            outlineRail.toggleAttribute('data-on', outlinePinned)
-            /* 头部按钮语境化：速览态 = 「常驻」一键固定；常驻态 = « 收起。 */
-            if (outlinePeek && !outlinePinned) { outlineToggleBtn.textContent = '常驻'; outlineToggleBtn.title = '固定为常驻面板' }
-            else { outlineToggleBtn.textContent = '«'; outlineToggleBtn.title = '收起（Esc）' }
-            outlineToggleBtn.toggleAttribute('data-pin', outlinePeek && !outlinePinned)
-            /* 开面板即开稳态窗口：此刻会话历史若仍在回放（切话题后立刻
-               开面板），行落地后由追渲染接住，不再停在空列表。 */
-            if (visible) { trackOutlinePlace(); renderOutlinePanel(); scheduleOutlineSettle() }
-            /* 关闭即清过滤：下次打开（无论速览还是常驻）都是干净的一问一答。 */
-            else resetOutlineFilter()
-          }
-          const setOutlinePinned = (on) => {
-            outlinePinned = on
-            outlinePeek = false
-            applyOutlineOpen()
-            if (on) outlineInput.focus()
-          }
-          const toggleOutline = () => setOutlinePinned(!outlinePinned)
-          /* 悬停速览：折叠态悬停把手 ~160ms 浮出，移开 ~260ms 收回；点击常驻。 */
-          let outlinePeekTimer = 0
-          let outlineLeaveTimer = 0
-          const scheduleOutlinePeek = () => {
-            if (!settings.isEnabled('outline')) return /* 功能关闭：不触发速览 */
-            clearTimeout(outlineLeaveTimer)
-            if (outlinePinned || outlinePeek) return
-            clearTimeout(outlinePeekTimer)
-            outlinePeekTimer = setTimeout(() => {
-              if (!outlinePinned && !outlinePeek) { outlinePeek = true; applyOutlineOpen() }
-            }, 160)
-          }
-          const scheduleOutlinePeekClose = () => {
-            clearTimeout(outlinePeekTimer)
-            if (!outlinePeek || outlinePinned) return
-            clearTimeout(outlineLeaveTimer)
-            outlineLeaveTimer = setTimeout(() => {
-              if (outlinePeek && !outlinePinned && !outlinePanel.matches(':hover') && !outlineRail.matches(':hover')) {
-                outlinePeek = false
-                applyOutlineOpen()
-              }
-            }, 260)
-          }
-          outlineRail.addEventListener('pointerenter', scheduleOutlinePeek)
-          outlineRail.addEventListener('pointerleave', scheduleOutlinePeekClose)
-          outlinePanel.addEventListener('pointerenter', () => clearTimeout(outlineLeaveTimer))
-          outlinePanel.addEventListener('pointerleave', scheduleOutlinePeekClose)
-          outlineRail.addEventListener('click', () => setOutlinePinned(!outlinePinned))
-          window.addEventListener('resize', trackOutlinePlace)
-          trackOutlinePlace()
-          document.body.appendChild(outlineRail)
-          document.body.appendChild(outlinePanel)
 
           /* ---- 设置中心：偏好 + 功能开关 + 标题栏控件显隐排序 ----
              控件条右端 ⚙ 呼出，☰ 菜单 / Ctrl+Shift+P 也可打开。
@@ -2981,6 +2458,7 @@
             { id: 'bell', label: '通知中心', icon: BELL_SVG, el: bellButton },
           ]
           const STRIP_KEY = 'dsh-ctb-strip'
+          const stripIds = stripControls.map(c => c.id)
           const loadStripConfig = () => {
             try {
               const raw = JSON.parse(localStorage.getItem(STRIP_KEY) || 'null')
@@ -2991,45 +2469,48 @@
               return { hidden, order, v: typeof raw.v === 'number' ? raw.v : 1 }
             } catch { return null }
           }
-          const savedStrip = loadStripConfig()
-          /* 旧控件 id 迁移：v1.9 起 📶 手机访问 + ❤️ 切换服务器 合并为
-             🌐 连接中心——order 里两者的位置由 connect 顶替（首个出现
-             处），hidden 仅在两者都被藏过时才藏 connect。 */
-          if (savedStrip !== null && !savedStrip.order.includes('connect')
-            && (savedStrip.order.includes('mobile') || savedStrip.order.includes('switch'))) {
+          const readStripState = () => {
+            const savedStrip = loadStripConfig()
+            /* 旧控件 id 迁移：v1.9 起 📶 手机访问 + ❤️ 切换服务器 合并为
+               🌐 连接中心——order 里两者的位置由 connect 顶替（首个出现
+               处），hidden 仅在两者都被藏过时才藏 connect。 */
+            if (savedStrip !== null && !savedStrip.order.includes('connect')
+              && (savedStrip.order.includes('mobile') || savedStrip.order.includes('switch'))) {
+              const order = []
+              let mapped = false
+              for (const id of savedStrip.order) {
+                if (id === 'mobile' || id === 'switch') {
+                  if (!mapped) { order.push('connect'); mapped = true }
+                } else order.push(id)
+              }
+              const hideBoth = savedStrip.hidden.includes('mobile') && savedStrip.hidden.includes('switch')
+              savedStrip.order = order
+              savedStrip.hidden = hideBoth
+                ? [...savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch'), 'connect']
+                : savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch')
+            }
+            /* v1.9.1 起标题栏新秩序：🌐 连接中心居首、🔔 通知中心殿后。老
+               存量 order（多为旧默认的快照）一次性挪位并落 v=3 标记——
+               之后的手动排序不再被覆盖。 */
+            if (savedStrip !== null && savedStrip.v !== 3) {
+              if (savedStrip.order.includes('bell')) {
+                savedStrip.order = [...savedStrip.order.filter(x => x !== 'bell'), 'bell']
+              }
+              if (savedStrip.order.includes('connect')) {
+                savedStrip.order = ['connect', ...savedStrip.order.filter(x => x !== 'connect')]
+              }
+              savedStrip.v = 3
+              try {
+                localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: savedStrip.hidden, order: savedStrip.order, v: 3 }))
+              } catch { /* 忽略 */ }
+            }
+            const hidden = new Set(savedStrip !== null ? savedStrip.hidden.filter(id => stripIds.includes(id)) : [])
             const order = []
-            let mapped = false
-            for (const id of savedStrip.order) {
-              if (id === 'mobile' || id === 'switch') {
-                if (!mapped) { order.push('connect'); mapped = true }
-              } else order.push(id)
-            }
-            const hideBoth = savedStrip.hidden.includes('mobile') && savedStrip.hidden.includes('switch')
-            savedStrip.order = order
-            savedStrip.hidden = hideBoth
-              ? [...savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch'), 'connect']
-              : savedStrip.hidden.filter(x => x !== 'mobile' && x !== 'switch')
+            if (savedStrip !== null) for (const id of savedStrip.order) if (stripIds.includes(id) && !order.includes(id)) order.push(id)
+            for (const id of stripIds) if (!order.includes(id)) order.push(id)
+            return { hidden, order }
           }
-          /* v1.9.1 起标题栏新秩序：🌐 连接中心居首、🔔 通知中心殿后。老
-             存量 order（多为旧默认的快照）一次性挪位并落 v=3 标记——
-             之后的手动排序不再被覆盖。 */
-          if (savedStrip !== null && savedStrip.v !== 3) {
-            if (savedStrip.order.includes('bell')) {
-              savedStrip.order = [...savedStrip.order.filter(x => x !== 'bell'), 'bell']
-            }
-            if (savedStrip.order.includes('connect')) {
-              savedStrip.order = ['connect', ...savedStrip.order.filter(x => x !== 'connect')]
-            }
-            savedStrip.v = 3
-            try {
-              localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: savedStrip.hidden, order: savedStrip.order, v: 3 }))
-            } catch { /* 忽略 */ }
-          }
-          const stripIds = stripControls.map(c => c.id)
-          let stripHidden = new Set(savedStrip !== null ? savedStrip.hidden.filter(id => stripIds.includes(id)) : [])
-          let stripOrder = []
-          if (savedStrip !== null) for (const id of savedStrip.order) if (stripIds.includes(id) && !stripOrder.includes(id)) stripOrder.push(id)
-          for (const id of stripIds) if (!stripOrder.includes(id)) stripOrder.push(id)
+          let { hidden: stripHidden, order: stripOrder } = readStripState()
           const stripControlOf = (id) => stripControls.find(c => c.id === id)
           const saveStripConfig = () => {
             try { localStorage.setItem(STRIP_KEY, JSON.stringify({ hidden: [...stripHidden], order: stripOrder, v: 3 })) } catch { /* 忽略 */ }
@@ -3064,8 +2545,13 @@
             '  <div class="slist strip" data-tab="strip"></div>',
             '</div>',
             '<div class="sfoot">',
-            '  <span class="hint">开关即时生效 · 命令面板常驻可找回</span>',
-            '  <button type="button" class="reset">恢复默认</button>',
+            '  <span class="hint">即时生效 · 命令面板兜底</span>',
+            '  <span class="sacts">',
+            '    <button type="button" class="export" title="导出工作台偏好与片段库为 JSON">导出</button>',
+            '    <button type="button" class="import" title="从 JSON 导入偏好并即时生效">导入</button>',
+            '    <button type="button" class="reset">恢复默认</button>',
+            '  </span>',
+            '  <input type="file" class="pfile" accept=".json,application/json" hidden />',
             '</div>',
           ].join('')
           const settingsList = settingsPanel.querySelector('.slist.strip')
@@ -3285,6 +2771,77 @@
             renderSettingsRows()
             renderFeatureRows()
           })
+          const exportCurrentPrefs = () => prefs.exportBundle({
+            getTheme: () => { try { return ctx.theme.getTheme().preference } catch { return undefined } },
+          })
+          const reloadLocalPrefs = () => {
+            try { tabsWsGroup = localStorage.getItem('dsh-ctb-tabs-wsgroup') === '1' } catch { /* 忽略 */ }
+            try {
+              tabsShowRun = localStorage.getItem('dsh-ctb-tabs-showrun') !== '0'
+              tabsShowUnread = localStorage.getItem('dsh-ctb-tabs-showunread') !== '0'
+              tabsShowRead = localStorage.getItem('dsh-ctb-tabs-showread') !== '0'
+            } catch { /* 忽略 */ }
+            try { frontFoldOn = localStorage.getItem('dsh-ctb-frontfold') === '1' } catch { /* 忽略 */ }
+            try {
+              const savedSound = localStorage.getItem('dsh-ctb-sound')
+              soundMode = (savedSound === 'pending' || savedSound === 'all' || savedSound === 'off') ? savedSound : 'pending'
+            } catch { /* 忽略 */ }
+            ;({ hidden: stripHidden, order: stripOrder } = readStripState())
+            settings.reload()
+            try { window.__dshChatWidth?.reload?.() } catch { /* 忽略 */ }
+            applyStripLayout()
+            applyFeatureStates()
+            renderPrefRows()
+            renderSettingsRows()
+            renderFeatureRows()
+            renderMonitor()
+            lastLayoutKey = ''
+            renderTabs()
+            syncTabsRight()
+          }
+          window.__dshCtbExportPrefs = exportCurrentPrefs
+          window.__dshCtbApplyPrefs = (bundle) => {
+            const res = prefs.importBundle(bundle, {
+              replace: true,
+              setTheme: (t) => { try { ctx.theme.setTheme(t) } catch { /* 忽略 */ } },
+            })
+            if (res.ok) reloadLocalPrefs()
+            return res
+          }
+          const prefFileInput = settingsPanel.querySelector('.pfile')
+          settingsPanel.querySelector('.export').addEventListener('click', () => {
+            const bundle = exportCurrentPrefs()
+            const blob = new Blob([JSON.stringify(bundle, null, 2) + '\n'], { type: 'application/json;charset=utf-8' })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement('a')
+            a.href = url
+            a.download = 'dsh-workbench-prefs.json'
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+            setTimeout(() => URL.revokeObjectURL(url), 1000)
+            showToast('已导出工作台偏好配置')
+          })
+          settingsPanel.querySelector('.import').addEventListener('click', () => {
+            prefFileInput.value = ''
+            prefFileInput.click()
+          })
+          prefFileInput.addEventListener('change', async () => {
+            const file = prefFileInput.files?.[0]
+            if (file === undefined || file === null) return
+            try {
+              const parsed = JSON.parse(await file.text())
+              if (prefs.validateBundle(parsed) === null) {
+                showToast('无效的偏好配置文件')
+                return
+              }
+              const res = window.__dshCtbApplyPrefs(parsed)
+              if (res.ok) showToast('已导入 ' + String(res.applied) + ' 项偏好设置并即时生效')
+              else showToast('偏好导入失败')
+            } catch (error) {
+              showToast('导入失败：' + String(error?.message ?? error))
+            }
+          })
           const closeSettings = () => {
             settingsPanel.hidden = true
             settingsButton.setAttribute('aria-expanded', 'false')
@@ -3320,18 +2877,19 @@
             bar.toggleAttribute('data-ctb-feat-off', off('titlebar'))
             tabsStrip.toggleAttribute('data-ctb-feat-off', off('tabs'))
             wsButton.toggleAttribute('data-ctb-feat-off', off('ws-button'))
-            outlineRail.toggleAttribute('data-ctb-feat-off', off('outline'))
-            outlinePanel.toggleAttribute('data-ctb-feat-off', off('outline'))
+            outline.rail.toggleAttribute('data-ctb-feat-off', off('outline'))
+            outline.panel.toggleAttribute('data-ctb-feat-off', off('outline'))
             bellButton.toggleAttribute('data-ctb-feat-off', off('notify'))
             monitorPanel.toggleAttribute('data-ctb-feat-off', off('notify'))
             root.toggleAttribute('data-ctb-no-sidebar-status', off('sidebar-status'))
-            if (off('outline')) setOutlinePinned(false)
+            if (off('outline')) outline.setPinned(false)
             if (off('notify')) closeMonitor()
             renderMenu()
             renderPrefRows()
             connectPanel.querySelector('.cserver').hidden = !connectServerReady() /* 服务器分区随开关显隐 */
             lastLayoutKey = ''
             renderTabs()
+            placeTabs()
             syncTabsRight()
           }
           const stopSettingsSync = settings.subscribe(applyFeatureStates)
@@ -3347,10 +2905,10 @@
             if (!childMenu.hidden && !tabsStrip.contains(event.target) && !childMenu.contains(event.target)) closeChildMenu()
             if (!tabCtxMenu.hidden && !tabCtxMenu.contains(event.target)) closeTabCtxMenu()
             /* 大纲：常驻态点外部不收（常驻面板语义），速览态点外部即收。 */
-            if (outlinePeek && !outlinePinned && !outlinePanel.contains(event.target) && !outlineRail.contains(event.target)) { outlinePeek = false; applyOutlineOpen() }
+            outline.onPointerDown(event)
           }
           const onKeyDown = (event) => {
-            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeConnect(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); setOutlinePinned(false); closeModal(); return }
+            if (event.key === 'Escape') { closeMenu(); closeMonitor(); closeConnect(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu(); outline.setPinned(false); closeModal(); return }
             if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
               if (settings.isEnabled('notify')) { event.preventDefault(); jumpNextAttention() }
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
@@ -3360,7 +2918,7 @@
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'k') {
               if (settings.isEnabled('snippets')) { event.preventDefault(); snippets.openModal() }
             } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'o') {
-              if (settings.isEnabled('outline')) { event.preventDefault(); toggleOutline() }
+              if (settings.isEnabled('outline')) { event.preventDefault(); outline.toggle() }
             }
           }
           document.addEventListener('pointerdown', onPointerDown, true)
@@ -3382,6 +2940,7 @@
           const barResizeObserver = new ResizeObserver(syncTabsRight)
           barResizeObserver.observe(bar)
           window.addEventListener('resize', syncTabsRight)
+          syncTabsRightRef = syncTabsRight
           syncTabsRight()
           applyFeatureStates() /* 功能开关初始落地：显隐 / 菜单与偏好行 / chatwidth 还原 */
           document.body.appendChild(menu)
@@ -3411,7 +2970,9 @@
             if (typeof stopWsSync === 'function') stopWsSync()
             if (typeof stopTitleSync === 'function') stopTitleSync()
             if (typeof stopTabsWorkspaces === 'function') stopTabsWorkspaces()
+            if (typeof stopWsListSync === 'function') stopWsListSync()
             if (renderTabsRaf !== 0) { cancelAnimationFrame(renderTabsRaf); renderTabsRaf = 0 }
+            cancelAnimationFrame(placeTabsRaf)
             tabNodes.clear()
             document.removeEventListener('visibilitychange', onWinFocusTabs)
             window.removeEventListener('blur', scheduleRenderTabs)
@@ -3423,36 +2984,26 @@
             burstTimers.clear()
             for (const t of winTitleTimers) clearTimeout(t)
             delete root.dataset.ctbScheme
+            delete root.dataset.ctbAlert
             root.style.removeProperty('--dsh-ctb-tab-foot')
             root.style.removeProperty('--dsh-ctb-tab-border')
             delete window.__dshCtbMode
             delete window.__dshCtbCycle
             delete window.__dshCtbCycleInfo
+            delete window.__dshCtbPlaceTabs
+            delete window.__dshCtbExportPrefs
+            delete window.__dshCtbApplyPrefs
             tabsObserver.disconnect()
             sidebarResizeObserver.disconnect()
+            wsBtnResizeObserver.disconnect()
             menuVarObserver.disconnect()
             tabsStripObserver.disconnect()
             barResizeObserver.disconnect()
+            window.removeEventListener('resize', placeTabs)
             window.removeEventListener('resize', syncTabsRight)
             try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 已移除 */ }
             closeModal()
-            clearTimeout(outlinePeekTimer)
-            clearTimeout(outlineLeaveTimer)
-            for (const t of outlineSettleTimers) clearTimeout(t)
-            outlineSettleTimers = []
-            try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
-            try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect(); outlineRouteObserver.disconnect() } catch { /* 忽略 */ }
-            try { stopOutlineProj() } catch { /* 已退订 */ }
-            window.removeEventListener('resize', trackOutlinePlace)
-            /* 常驻嵌入清理：还原聊天列让位 margin 与根标（HMR 重挂会先清再装）。
-               不走 applyOutlineDock——此刻 outlinePinned 仍可能为 true。 */
-            root.removeAttribute('data-ctb-outline-embed')
-            try {
-              const dockEl = document.querySelector('[data-conversation-scroll]')
-              if (dockEl !== null) dockEl.style.marginLeft = ''
-            } catch { /* 忽略 */ }
-            outlineRail.remove()
-            outlinePanel.remove()
+            outline.dispose()
             tabsViewport.removeEventListener('wheel', onTabsWheel)
             tabsStrip.remove()
             tabCtxMenu.remove()
@@ -3473,318 +3024,10 @@
               root.removeAttribute('data-windows-titlebar')
               root.style.removeProperty('--dsh-windows-titlebar-height')
             }
+            if (mode === 'web') root.removeAttribute('data-ctb-wco-inset')
             if (root.dataset.ctbMode !== undefined) delete root.dataset.ctbMode
           }
         }, 'titlebar-tools: caption band + controls + menu')
-
-        /* ============ 输入历史：↑↓ 行内移动优先、边界翻页 ============
-           事后验证法：不拦截——官方先移动光标，移动后若光标纵坐标未变
-           （被第一行/最后一行挡住），才触发历史翻页。↑ 落行首，↓ 落行尾。
-           历史 = 发送捕获（Enter 快照 + 清空确认），每会话 localStorage 50 条。 */
-        ctx.effect(() => {
-          if (window.__dshCtbInputHistory === true) return /* 幽灵实例去重 */
-          window.__dshCtbInputHistory = true
-          const state = {
-            composer: null, editor: null, sid: undefined,
-            pointer: -1, draft: null, stack: [],
-            pendingSent: undefined, lastSet: 0, nav: undefined,
-          }
-          const histKey = (sid) => 'dsh-ctb-input-hist:' + sid
-          const loadStack = (sid) => {
-            try {
-              const v = JSON.parse(localStorage.getItem(histKey(sid)) || '[]')
-              return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []
-            } catch { return [] }
-          }
-          const saveStack = () => {
-            try { localStorage.setItem(histKey(state.sid), JSON.stringify(state.stack.slice(0, 50))) } catch { /* 忽略 */ }
-          }
-          const currentSid = () => {
-            const list = ctx.sessions.list.getSnapshot()
-            for (const id of list.ids) {
-              if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) return id
-            }
-            return undefined
-          }
-          const readComposerText = () => {
-            try {
-              const json = state.editor?.getEditorState().toJSON()
-              const paras = json?.root?.children ?? []
-              return paras.map(p => (p.children ?? []).map(c => c.text ?? '').join('')).join('\n')
-            } catch { return state.composer?.textContent ?? '' }
-          }
-          /* 光标相对【首行文本顶】的纵向偏移——滚动/动画是公共位移，
-             相减后不变；边界判定只看这个不变量。 */
-          const firstLineTop = () => {
-            const el = state.composer
-            if (el === null) return null
-            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-            let top = Number.POSITIVE_INFINITY
-            while (walker.nextNode()) {
-              const r = document.createRange()
-              r.selectNodeContents(walker.currentNode)
-              for (const rect of r.getClientRects()) {
-                if (rect.width === 0 && rect.height === 0) continue
-                if (rect.top < top) top = rect.top
-              }
-            }
-            return top === Number.POSITIVE_INFINITY ? null : top
-          }
-          const caretY = () => {
-            try {
-              /* 空编辑器：无文本节点，firstLineTop 无锚 → 光标必在第一行 */
-              if (firstLineTop() === null) return 0
-              const sel = window.getSelection()
-              if (sel === null || sel.rangeCount === 0) return null
-              const r = sel.getRangeAt(0)
-              let rect = r.getBoundingClientRect()
-              if (rect.height === 0 && rect.top === 0 && rect.left === 0) {
-                const r2 = document.createRange()
-                if (r.startContainer.nodeType === 3 && r.startOffset > 0) {
-                  r2.setStart(r.startContainer, r.startOffset - 1)
-                  r2.setEnd(r.startContainer, r.startOffset)
-                } else if (r.startContainer.nodeType === 3 && r.startContainer.length > r.startOffset) {
-                  r2.setStart(r.startContainer, r.startOffset)
-                  r2.setEnd(r.startContainer, r.startOffset + 1)
-                } else {
-                  const host = r.startContainer.nodeType === 3 ? r.startContainer.parentElement : r.startContainer
-                  if (host === null) return null
-                  r2.selectNodeContents(host)
-                }
-                rect = r2.getBoundingClientRect()
-              }
-              const base = firstLineTop()
-              if (base === null) return null
-              return rect.top - base
-            } catch { return null }
-          }
-          const setText = (text, caretTo) => {
-            const ed = state.editor
-            if (ed === null) return
-            try {
-              const json = ed.getEditorState().toJSON()
-              const root = json?.root
-              if (root && Array.isArray(root.children)) {
-                const paras = String(text).split('\n').map(line => ({
-                  type: 'paragraph',
-                  children: line.length > 0 ? [{ type: 'text', text: line }] : [],
-                }))
-                root.children = paras.length > 0 ? paras : [{ type: 'paragraph', children: [] }]
-                ed.setEditorState(ed.parseEditorState(JSON.stringify(json)))
-                state.lastSet = Date.now()
-              }
-            } catch { /* 忽略 */ }
-            queueMicrotask(() => {
-              try {
-                state.composer?.focus()
-                const walker = document.createTreeWalker(state.composer, NodeFilter.SHOW_TEXT)
-                const nodes = []
-                while (walker.nextNode()) nodes.push(walker.currentNode)
-                const sel = window.getSelection()
-                if (sel === null || nodes.length === 0) return
-                const range = document.createRange()
-                if (caretTo === 'end') {
-                  const last = nodes[nodes.length - 1]
-                  range.setStart(last, last.length)
-                } else {
-                  range.setStart(nodes[0], 0)
-                }
-                range.collapse(true)
-                sel.removeAllRanges()
-                sel.addRange(range)
-              } catch { /* 光标放置失败：默认即可 */ }
-            })
-          }
-          const navigate = (dir) => {
-            try {
-              if (dir < 0) {
-                if (state.pointer === -1) {
-                  if (state.stack.length === 0) return
-                  state.draft = readComposerText()
-                  state.pointer = 0
-                  setText(state.stack[0], 'start')
-                  return
-                }
-                const k = state.pointer + 1
-                if (k >= state.stack.length) return
-                state.pointer = k
-                setText(state.stack[k], 'start')
-                return
-              }
-              if (state.pointer === -1) return
-              const k = state.pointer - 1
-              if (k < 0) {
-                state.pointer = -1
-                setText(state.draft ?? '', 'end')
-                state.draft = null
-                return
-              }
-              state.pointer = k
-              setText(state.stack[k], 'end')
-            } catch { /* 忽略 */ }
-          }
-          /* 官方 composer 弹层（斜杠命令 / @ 引用 / 技能菜单）打开时焦点留在
-             输入框（combobox 模式，aria-activedescendant 承载高亮），↑↓ 被
-             弹层仲裁消费（arbitrate ≠ pass → preventDefault），光标不动——
-             事后验证法会把「没动」误判成「顶到边界」，用历史条目覆盖正在
-             输入的命令。修复：翻页前查一次弹层在不在。官方触发弹层挂
-             [data-trigger-menu]（关闭即卸载）；其他 combobox 弹层（模型
-             选择器等）用 listbox[aria-activedescendant] 兜住。只在「光标
-             没动、即将翻页」的分支查一次：稳态零成本，无轮询无观察器。 */
-          const composerMenuOpen = () => {
-            try {
-              return document.querySelector(
-                '[data-trigger-menu], [role="listbox"][aria-activedescendant], [data-composer-card] [role="listbox"]',
-              ) !== null
-            } catch { return false }
-          }
-          const onKeyDown = (e) => {
-            if (!settings.isEnabled('input-history')) return
-            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-            if (e.isComposing || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
-            const y = caretY()
-            if (y === null) return
-            /* 事后验证：不拦截，官方先走；走完看光标是否真的动了 */
-            const token = {}
-            state.nav = { dir: e.key === 'ArrowUp' ? -1 : 1, y, token }
-            setTimeout(() => {
-              const nav = state.nav
-              if (nav === undefined || nav.token !== token) return
-              state.nav = undefined
-              const y1 = caretY()
-              if (y1 !== null && Math.abs(y1 - nav.y) > 1) return /* 官方移动了：不翻页 */
-              if (composerMenuOpen()) return /* 弹层开着：↑↓ 归弹层导航 */
-              navigate(nav.dir) /* 光标被边界挡住：翻页 */
-            }, 0)
-          }
-          const onEnter = (e) => {
-            if (!settings.isEnabled('input-history')) return
-            if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
-            if (e.isComposing) return
-            const txt = readComposerText().trim()
-            if (txt.length > 0) state.pendingSent = { text: txt, at: Date.now() }
-          }
-          /* 会话级草稿自动保存与恢复（按 sid 存 localStorage，发送后自动清空） */
-          const draftKey = (sid) => 'dsh-ctb-draft:' + sid
-          let draftTimer = 0
-          const saveDraft = (sid, text) => {
-            if (sid === undefined) return
-            try {
-              if (text.trim().length === 0) localStorage.removeItem(draftKey(sid))
-              else localStorage.setItem(draftKey(sid), text)
-            } catch { /* 忽略 */ }
-          }
-          const loadDraft = (sid) => {
-            if (sid === undefined) return ''
-            try { return localStorage.getItem(draftKey(sid)) || '' } catch { return '' }
-          }
-          const restoreDraftIfEmpty = (sid) => {
-            if (!settings.isEnabled('input-history')) return
-            if (sid === undefined || state.editor === null) return
-            const saved = loadDraft(sid)
-            if (saved.length === 0) return
-            setTimeout(() => {
-              if (state.sid !== sid || state.editor === null) return
-              if (readComposerText().trim().length === 0) setText(saved, 'end')
-            }, 80)
-          }
-          window.__dshCtbInsertText = (snippet) => {
-            bind()
-            if (state.editor === null) return
-            const cur = readComposerText()
-            const next = cur.trim().length > 0 ? cur + '\n' + snippet : snippet
-            setText(next, 'end')
-            saveDraft(state.sid, next)
-          }
-          /* 用户动手改了召回内容 → 立刻脱钩：修改版成为新草稿，
-             翻页不再覆盖它；发送时按新条目入史 */
-          const onInput = () => {
-            if (!settings.isEnabled('input-history')) return
-            try {
-              if (state.pointer !== -1 && Date.now() - state.lastSet > 300) {
-                state.draft = readComposerText()
-                state.pointer = -1
-              }
-              if (draftTimer !== 0) clearTimeout(draftTimer)
-              const sid = state.sid
-              draftTimer = setTimeout(() => {
-                draftTimer = 0
-                if (state.sid === sid) saveDraft(sid, readComposerText())
-              }, 250)
-            } catch { /* 忽略 */ }
-          }
-          const bind = () => {
-            const el = document.querySelector('[data-lexical-editor]')
-            if (el === state.composer) return
-            if (state.composer !== null) {
-              state.composer.removeEventListener('keydown', onKeyDown, true)
-              state.composer.removeEventListener('keydown', onEnter, true)
-              state.composer.removeEventListener('input', onInput, true)
-            }
-            state.composer = el
-            state.editor = el?.__lexicalEditor ?? null
-            if (el !== null) {
-              el.addEventListener('keydown', onKeyDown, true)
-              el.addEventListener('keydown', onEnter, true)
-              el.addEventListener('input', onInput, true)
-            }
-            state.sid = currentSid()
-            state.stack = state.sid !== undefined ? loadStack(state.sid) : []
-            state.pointer = -1
-            state.draft = null
-            restoreDraftIfEmpty(state.sid)
-          }
-          const poll = setInterval(() => {
-            try {
-              bind()
-              if (state.composer === null) return
-              const now = Date.now()
-              if (state.pendingSent !== undefined) {
-                if (readComposerText().length === 0) {
-                  if (now - state.pendingSent.at < 3000 && state.sid !== undefined) {
-                    if (state.stack[0] !== state.pendingSent.text) {
-                      state.stack.unshift(state.pendingSent.text)
-                      state.stack = state.stack.slice(0, 50)
-                      saveStack()
-                    }
-                    saveDraft(state.sid, '')
-                  }
-                  state.pendingSent = undefined
-                  state.pointer = -1
-                } else if (now - state.pendingSent.at > 3000) {
-                  state.pendingSent = undefined
-                }
-              }
-              if (readComposerText().length === 0 && state.pointer !== -1 && now - state.lastSet > 400) {
-                state.pointer = -1
-              }
-
-            } catch { /* 轮询失败：下轮再试 */ }
-          }, 400)
-          const listStop = ctx.sessions.list.subscribe(() => {
-            const sid = currentSid()
-            if (sid !== state.sid) {
-              if (state.sid !== undefined && state.editor !== null) saveDraft(state.sid, readComposerText())
-              state.sid = sid
-              state.stack = sid !== undefined ? loadStack(sid) : []
-              state.pointer = -1
-              state.draft = null
-              restoreDraftIfEmpty(sid)
-            }
-          })
-          return () => {
-            clearInterval(poll)
-            if (draftTimer !== 0) clearTimeout(draftTimer)
-            delete window.__dshCtbInsertText
-            window.__dshCtbInputHistory = false
-            if (typeof listStop === 'function') listStop()
-            if (state.composer !== null) {
-              state.composer.removeEventListener('keydown', onKeyDown, true)
-              state.composer.removeEventListener('keydown', onEnter, true)
-              state.composer.removeEventListener('input', onInput, true)
-            }
-          }
-        }, 'input-history: recall with arrow keys')
       },
     }
   },
