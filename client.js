@@ -45,6 +45,7 @@
         const chatWidth = await require.async('./client.chatwidth.js')
         const quickSwitch = await require.async('./client.quickswitch.js')
         const mobileShell = await require.async('./client.mobile.js')
+        const gestures = await require.async('./client.gestures.js')
         const chatFold = await require.async('./client.chatfold.js')
         const transcript = await require.async('./client.transcript.js')
         const serverSwitch = await require.async('./client.serverswitch.js')
@@ -63,6 +64,8 @@
         quickSwitch.init(ctx, PY, settings)
         /* 移动端沉浸只在启动期判定（instant: false）：关 = 完全不挂载。 */
         if (settings.isEnabled('mobile')) mobileShell.init(ctx)
+        /* 边缘滑动手势（mobile-swipe）：与沉浸模块独立，逐次触控即时启停。 */
+        gestures.init(ctx, settings)
         chatFold.init(ctx, settings, transcript)
         /* 服务器切换（换心不换皮）：入驻连接中心下半分区（面板 + 远程侧「返回」胶囊）。
            按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内；

@@ -40,6 +40,7 @@
     "./client.serverswitch": "./client.serverswitch.js",
     "./client.snippets": "./client.snippets.js",
     "./client.mobile": "./client.mobile.js",
+    "./client.gestures": "./client.gestures.js",
     "./client.pinyin": "./client.pinyin.js",
     "./client.prefs": "./client.prefs.js",
     "./client.tabs": "./client.tabs.js",
@@ -63,6 +64,7 @@
     "client.serverswitch.js",
     "client.snippets.js",
     "client.mobile.js",
+    "client.gestures.js",
     "client.pinyin.js",
     "client.prefs.js",
     "client.tabs.js",
@@ -78,7 +80,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.pinyin.js && node --check client.prefs.js && node --check client.tabs.js && node --check client.outline.js && node --check client.history.js && node --check qrcode-vendor.cjs",
+    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.gestures.js && node --check client.pinyin.js && node --check client.prefs.js && node --check client.tabs.js && node --check client.outline.js && node --check client.history.js && node --check qrcode-vendor.cjs",
     "test:forwarder": "node test/forwarder.mjs",
     "test:settings": "node test/settings.mjs",
     "test:serverswitch": "node test/serverswitch.mjs",
