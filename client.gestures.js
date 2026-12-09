@@ -12,9 +12,11 @@
          叠开另一栏（v1.22.0 初版会在右栏上再叠左栏抽屉，且起手豁免过严
          导致「右栏打不开回不去」，本版一并修掉）；
        - 豁免宽严随「本次触控能做什么」决定：只可能关闭时放宽（面板上满
-         是会话行 / 按钮，起手即响应），只可能开栏时中部起手额外避让交互
-         元件；输入框 / 滑杆 / 官方弹层 / 本插件浮层 / 横向可滚区（代码块、
-         终端）任何情形都让位原生行为；
+         是会话行 / 按钮，起手即响应）；中部起手在双栏皆净时额外避让交互
+         元件；边缘区是刻意的导航手势带，输入控件 / composer 不豁免——
+         新建会话页输入卡居中且横穿边缘条，避让会让整页开不出侧栏；滑杆 /
+         官方弹层 / 本插件浮层 / 横向可滚区（代码块、终端）任何情形都
+         让位原生行为；
        - 全程 passive 观察式：不 preventDefault、不改官方布局，开合走官方
          服务（左栏 ctx.layout.toggleSidebar，与抽屉蒙层点击同路；右栏
          ctx.sidebarRight.toggleExpanded，与 Ctrl+Alt+B 同路；官方面板头
@@ -56,6 +58,14 @@
         /* 双栏皆净时中部起手额外避让交互元件：屏幕中部的按钮上一甩开栏
            容易违背预期；边缘区贴着屏边、按钮本就罕至，不做这层避让。 */
         const SKIP_FLICK = SKIP_BASE + ', button, a, label, [role="button"], [role="menuitem"], [role="tab"]'
+        /* 边缘区窄豁免：贴边起手是刻意的导航手势，不再避让输入控件——
+           composer 座（data-composer-seat）是包住输入卡的整块 div，在
+           新建会话页横穿边缘条，避让会让那一片起手全部无效；仍让位
+           滑杆 / 官方弹层 / 本插件浮层。 */
+        const SKIP_EDGE = [
+          '[role="slider"]', '[role="dialog"]', '[role="menu"]', '[role="listbox"]',
+          '[class*="dsh-ctb-"]', '.dsh-ss-panel', '.dsh-mob-pill',
+        ].join(', ')
 
         /* 左栏三态：官方 frame 元素同挂 data-sidebar-collapsed（关）与
            data-sidebar-drawer（抽屉模式标记）。两属性都缺 = 布局未水合 /
@@ -80,7 +90,12 @@
         const inHScroll = (start) => {
           for (let el = start, depth = 0; el !== null && depth < 10; el = el.parentElement, depth++) {
             if (el === document.documentElement) return false
-            if (el.scrollWidth > el.clientWidth + 2) {
+            /* 会话滚动器是纵滚容器（overflow-y:auto 使 overflow-x 计算为
+               auto）：英雄卡等内容偶发的几像素横向溢出会让整页手势失效，
+               纵滚容器不做横向让位；真正的横向滚动区（代码块等）都在它
+               内层、更先命中。 */
+            if (el.hasAttribute('data-conversation-scroll')) continue
+            if (el.scrollWidth > el.clientWidth + 8) {
               const ox = getComputedStyle(el).overflowX
               if (ox === 'auto' || ox === 'scroll') return true
             }
@@ -108,7 +123,9 @@
              按钮，不放宽就滑不回去）；双栏皆净 → 中部起手额外避让交互
              元件，边缘区照旧。 */
           const panelOpen = leftState() === 'open' || rightExpanded()
-          if (target.closest(panelOpen ? SKIP_BASE : (zone === 'mid' ? SKIP_FLICK : SKIP_BASE)) !== null) return
+          /* 边缘区（left/right）用窄豁免：起手即认，输入控件不挡导航手势；
+             中部沿用原两档（关栏放宽 / 开栏避让）。 */
+          if (target.closest(zone === 'mid' ? (panelOpen ? SKIP_BASE : SKIP_FLICK) : SKIP_EDGE) !== null) return
           if (inHScroll(target)) return
           track = { id: t.identifier, x0, y0: t.clientY, t0: performance.now(), zone, handled: false }
         }
