@@ -1,7 +1,10 @@
 ;window.__ModuleLoader__.load({
   id: 'dsh-geek-workbench-ui/client.chatwidth.js',
   factory(require) {
-    /* 聊天宽度模块（吸收自 @local/dsh-chat-width）：模式表 + API + 官方槽位组件。 */
+    /* 聊天宽度模块（吸收自 @local/dsh-chat-width）：模式表 + API + 官方槽位组件。
+       手机端（触屏 + ≤768px，与移动端沉浸同一判定）整模块隐身：会话头按钮与
+       设置行不渲染、宽度覆盖不输出（窄屏下各档位无意义），跨过断点即时
+       切换回桌面形态；存储的档位偏好原样保留。 */
     const React = require('react')
     const { useEffect, useRef, useState } = React
     const h = React.createElement
@@ -60,6 +63,25 @@
       if (mode.id === 'full') return t('mode.full')
       return mode.id
     }
+    /* ---- 手机端判定（与 client.gestures / client.mobile 同一断点）----
+       coarse + ≤768px = 手机形态：UI 不渲染、宽度覆盖不输出。 */
+    const cwMobileMq = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse) and (max-width: 768px)')
+      : null
+    function cwIsMobile() {
+      return cwMobileMq !== null && cwMobileMq.matches === true
+    }
+    function cwUseMobile() {
+      const [mobile, setMobile] = useState(cwIsMobile())
+      useEffect(() => {
+        if (cwMobileMq === null) return undefined
+        const onChange = () => setMobile(cwIsMobile())
+        cwMobileMq.addEventListener('change', onChange)
+        return () => cwMobileMq.removeEventListener('change', onChange)
+      }, [])
+      return mobile
+    }
+
     /* ---- 模式仓库（localStorage 持久化 + 订阅广播） ---- */
     const cwListeners = new Set()
     function cwReadStored() {
@@ -249,7 +271,7 @@
       return on
     }
     function cwWidthCss() {
-      if (!cwFeatOn()) return ''
+      if (!cwFeatOn() || cwIsMobile()) return ''
       const mode = cwActiveMode()
       if (mode.value === null) return ''
       return [
@@ -281,7 +303,7 @@
     }
     function ChatWidthAction(props) {
       const featOn = cwUseFeatOn()
-      if (!featOn) return null
+      if (!featOn || cwUseMobile()) return null
       const t = cwTranslator(props)
       const mode = cwUseMode()
       const next = cwNext(mode)
@@ -300,7 +322,7 @@
     }
     function ChatWidthRow(props) {
       const featOn = cwUseFeatOn()
-      if (!featOn) return null
+      if (!featOn || cwUseMobile()) return null
       const t = cwTranslator(props)
       const mode = cwUseMode()
       const buttons = useRef(new Map())
@@ -352,6 +374,15 @@
         if (cwSettings !== null) {
           /* 功能开关变化即时重算样式（开 = 恢复存储档，关 = 撤销覆盖）。 */
           ctx.effect(() => cwSettings.subscribe(() => cwApplyStyles()), 'chat-width: settings sync')
+        }
+        if (cwMobileMq !== null) {
+          /* 跨过手机断点（旋转 / 拉伸窗口）即时重算：进手机 = 撤销覆盖，
+             回桌面 = 恢复存储档。 */
+          ctx.effect(() => {
+            const onChange = () => cwApplyStyles()
+            cwMobileMq.addEventListener('change', onChange)
+            return () => cwMobileMq.removeEventListener('change', onChange)
+          }, 'chat-width: mobile viewport sync')
         }
         ctx.effect(() => {
           cwStyleElement = document.createElement('style')
