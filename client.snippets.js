@@ -25,6 +25,151 @@
     const h = React.createElement
 
     const SNIP_KEY = 'dsh-ctb-snippets'
+    /* 片段库全量样式（trigger / 速选浮层 / 管理模态 / 窄屏紧凑）：
+       主样式表只在桌面模式注入——触屏 / 窄屏下 client.js 模式判定提前返回，
+       浮层若依赖主表就是裸 div（白底输入框、列表平铺、深色主题失效）。
+       这份数据在 init 时随模块挂 <head>，双端生效、卸载即摘。 */
+    const SNIP_CSS = `
+.dsh-ctb-snip-bar { display: flex; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--dsw-alias-border-l3) }
+.dsh-ctb-snip-bar input {
+  flex: 1; min-width: 0; padding: 4px 8px; border-radius: 5px;
+  border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; outline: none;
+}
+.dsh-ctb-snip-bar button {
+  flex: 0 0 auto; padding: 4px 10px; border: 0; border-radius: 5px;
+  background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-bg-base);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+/* ---- 片段库 · composer 工具行触发（conversation.input.right 槽位，
+模型选择器左边）+ 锚定速选浮层（v1.10.0）---- */
+.dsh-ctb-snip-trigger {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 9px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 12px; line-height: 1; cursor: pointer; white-space: nowrap;
+  transition: color 140ms ease, background 140ms ease;
+  -webkit-app-region: no-drag;
+}
+.dsh-ctb-snip-trigger:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-ctb-snip-icon { display: inline-flex; flex: 0 0 auto; }
+.dsh-ctb-snip-icon svg { display: block; width: 14px; height: 14px; }
+.dsh-ctb-snip-trigger-label { flex: 0 0 auto; }
+.dsh-ctb-snip-pop {
+  position: fixed; z-index: 1180; width: 360px; max-width: calc(100vw - 16px);
+  padding: 4px; display: flex; flex-direction: column;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 12px 32px rgba(0,0,0,.13);
+  font-family: var(--dsw-font-family);
+  animation: dsh-snip-in 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  -webkit-app-region: no-drag;
+}
+@keyframes dsh-snip-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.dsh-ctb-snip-search {
+  margin: 2px 2px 6px; height: 30px; padding: 0 9px; border-radius: 7px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; outline: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.dsh-ctb-snip-search:focus { border-color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-base); }
+.dsh-ctb-snip-search::placeholder { color: var(--dsw-alias-label-tertiary); }
+.dsh-ctb-snip-list { flex: 0 1 auto; max-height: 38vh; overflow-y: auto; padding: 0 2px; }
+.dsh-ctb-snip-row {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; box-sizing: border-box;
+  padding: 7px 9px; border-radius: 7px; cursor: pointer;
+  transition: background 100ms ease;
+}
+.dsh-ctb-snip-row:hover, .dsh-ctb-snip-row.hi { background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-ctb-snip-title {
+  flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary);
+}
+.dsh-ctb-snip-text {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--dsw-alias-label-tertiary);
+}
+.dsh-ctb-snip-empty { padding: 16px 8px; font-size: 12px; color: var(--dsw-alias-label-tertiary); text-align: center; }
+.dsh-ctb-snip-foot {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px 5px; border-top: 0.5px solid var(--dsw-alias-border-l3); margin-top: 4px;
+}
+.dsh-ctb-snip-foot span { flex: 1 1 auto; font-size: 10.5px; color: var(--dsw-alias-label-tertiary); }
+.dsh-ctb-snip-foot button {
+  border: 0; border-radius: 6px; padding: 3px 8px; background: transparent;
+  color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+.dsh-ctb-snip-foot button:hover { color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-interactive-bg-hover); }
+/* 速选页 / 新建页（两页互斥，[hidden] 必须压过 display:flex）。 */
+.dsh-ctb-snip-pick { display: flex; flex-direction: column; }
+.dsh-ctb-snip-pick[hidden] { display: none }
+.dsh-ctb-snip-add { display: flex; flex-direction: column; gap: 6px; padding: 4px; }
+.dsh-ctb-snip-add[hidden] { display: none }
+.dsh-ctb-snip-field {
+  height: 30px; padding: 0 9px; border-radius: 7px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; outline: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.dsh-ctb-snip-field:focus { border-color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-base); }
+.dsh-ctb-snip-field::placeholder { color: var(--dsw-alias-label-tertiary); }
+.dsh-ctb-snip-area { height: auto; min-height: 58px; padding: 7px 9px; resize: vertical; line-height: 1.5; }
+.dsh-ctb-snip-addrow { display: flex; align-items: center; gap: 6px; }
+.dsh-ctb-snip-addrow .ghost {
+  margin-right: auto; border: 0; border-radius: 6px; padding: 3px 8px; background: transparent;
+  color: var(--dsw-alias-label-tertiary); font: inherit; font-size: 11px; cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+.dsh-ctb-snip-addrow .ghost:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-ctb-snip-addrow .primary {
+  border: 0; border-radius: 6px; padding: 4px 14px;
+  background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-bg-base);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.dsh-ctb-snip-addrow .primary:disabled { opacity: 0.5; cursor: default; }
+/* 无命中时的「将关键词存为片段」行。 */
+.dsh-ctb-snip-create {
+  display: flex; align-items: center; gap: 6px; margin: 4px 2px 2px; padding: 7px 9px;
+  border: 1px dashed var(--dsw-alias-border-l3); border-radius: 7px; cursor: pointer;
+  font-size: 12px; color: var(--dsw-alias-label-secondary);
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.dsh-ctb-snip-create:hover { border-color: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-state-business-primary); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent); }
+/* 分类筛选 chips（浮层顶栏）+ 新建页标题行 + 模态分类徽标。 */
+.dsh-ctb-snip-cats { display: flex; gap: 4px; margin: 2px 2px 4px; overflow-x: auto; scrollbar-width: none; }
+.dsh-ctb-snip-cats::-webkit-scrollbar { display: none }
+.dsh-ctb-snip-cat {
+  flex: 0 0 auto; height: 22px; padding: 0 10px; border: 0; border-radius: 11px;
+  background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-tertiary);
+  font: inherit; font-size: 11px; line-height: 1; cursor: pointer; white-space: nowrap;
+  transition: color 120ms ease, background 120ms ease;
+}
+.dsh-ctb-snip-cat:hover { color: var(--dsw-alias-label-primary); }
+.dsh-ctb-snip-cat.on {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+.dsh-ctb-snip-addhead { display: flex; gap: 6px; }
+.dsh-ctb-snip-addhead .dsh-ctb-snip-field:first-child { flex: 1 1 auto; min-width: 0; }
+.dsh-ctb-snip-catfield { flex: 0 0 92px; }
+
+/* ---- 手机 / 窄屏紧凑形态（≤480px）----
+   行只留标题（内容预览让位——点行即插入，预览在斜杠菜单 / 模态里还有），
+   底栏键盘提示隐藏（触屏无键盘），触点与字号加大，浮层占满屏宽减边距。 */
+@media (max-width: 480px) {
+  .dsh-ctb-snip-pop { width: calc(100vw - 16px); }
+  .dsh-ctb-snip-text { display: none; }
+  .dsh-ctb-snip-foot span { display: none; }
+  .dsh-ctb-snip-row { padding: 10px 11px; }
+  .dsh-ctb-snip-title { max-width: 100%; font-size: 13.5px; }
+  .dsh-ctb-snip-foot button { padding: 7px 12px; font-size: 12px; }
+  .dsh-ctb-snip-cat { height: 26px; padding: 0 12px; font-size: 12px; }
+}
+`
+
     const SNIP_DEFAULT_CAT = '默认'
     /* 分类：缺省 / 空 = 「默认」（旧数据无此字段一律归默认，免迁移）。 */
     const snCategoryOf = (s) => {
@@ -552,6 +697,14 @@
         /* 槽位登记随插件 fiber 生命周期自动卸载；浮层是 body 级单例，
            fiber 卸载（关功能 / HMR）时兜底收掉。 */
         ctx.effect(() => snClosePopover, 'snippets: popover cleanup')
+        /* 样式自注入（见 SNIP_CSS 注释）：init 即挂载，双端生效。 */
+        ctx.effect(() => {
+          const styleEl = document.createElement('style')
+          styleEl.setAttribute('data-plugin', 'dsh-geek-workbench-ui-snippets')
+          styleEl.textContent = SNIP_CSS
+          document.head.appendChild(styleEl)
+          return () => { styleEl.remove() }
+        }, 'snippets: popover styles')
         ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
           name: 'conversation.input.right',
           id: 'snippets',
