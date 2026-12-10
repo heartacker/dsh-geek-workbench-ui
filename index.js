@@ -639,13 +639,19 @@ export function apply(ctx) {
   /* 服务器切换（换心不换皮）：清单 / 预检 / 解析 / 导出路由。 */
   applyServerSwitcher(ctx)
 
-  /* 服务：ctbTurnEnd 会话投影（自动继续后台监控的信号源）。不做注入声明
-     ——老运行时没有 sessionProjections 服务时保持静默降级，绝不拖死本插件
-     其余路由；注册生命周期挂在本插件 fiber 上，卸载即注销。 */
-  if (ctx.sessionProjections && typeof ctx.sessionProjections.register === 'function') {
-    ctx.effect(() => {
-      const handle = Promise.resolve(ctx.sessionProjections.register(ctbTurnEndDefinition))
-      return () => { void handle.then((h) => h?.dispose?.(), () => {}) }
-    }, 'titlebar-tools: ctbTurnEnd projection')
-  }
+  /* 服务：ctbTurnEnd 会话投影（自动继续后台监控的信号源）。以子 fiber
+     插件承载——cordis 的服务属性访问是铁律（未 inject 声明即抛错），且
+     inject 声明在缺失服务上会让 fiber 永久 pending；子插件自带 inject，
+     老运行时上只有这个子 fiber 挂起（投影缺席 = 功能静默降级），主插件
+     与全部路由分毫不动。注册生命周期挂子 fiber，随主插件卸载而注销。 */
+  ctx.plugin({
+    name: 'titlebar-tools: ctbTurnEnd projection',
+    inject: ['sessionProjections'],
+    apply: (pctx) => {
+      pctx.effect(() => {
+        const handle = Promise.resolve(pctx.sessionProjections.register(ctbTurnEndDefinition))
+        return () => { void handle.then((h) => h?.dispose?.(), () => {}) }
+      }, 'titlebar-tools: ctbTurnEnd projection register')
+    },
+  })
 }

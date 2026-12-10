@@ -1,3 +1,15 @@
+## [1.23.1] - 2026-12-10
+
+### 修复
+
+- **ctbTurnEnd 投影注册方式**：cordis 的服务属性访问是铁律——未在
+  `inject` 声明的服务属性直接抛错（`cannot get property
+  "sessionProjections" without inject`），1.23.0 的运行时守卫写法会让
+  整个插件宿主半加载失败、全部路由下线。改为子 fiber 插件承载
+  （自带 `inject: ['sessionProjections']`）：本运行时正常注册；老运行时
+  上只有该子 fiber 挂起（投影缺席 = 功能静默降级），主插件与全部路由
+  不受影响。
+
 ## [1.23.0] - 2026-12-10
 
 ### 新增
