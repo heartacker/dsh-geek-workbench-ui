@@ -12,9 +12,11 @@
        - 发送通路与官方 forge 插件同款：ctx.sessions.scope(sid)
          .get('conversation').send('继续')——原文进对话当用户消息，与手动
          发送完全同路（mode=queue，失败落 promptError）；
-       - 防误触发三重新鲜度：① 会话切换 / 首次绑定时把已存在通知行全部
-         记「旧」；② 只处理此后新出现的通知行；③ 通知行必须贴近滚动内容
-         末尾（向上翻页懒加载的老通知位置靠上，不触发）；
+       - 防误触发三重新鲜度：① 会话切换 / 首次绑定时，把距内容末尾远的
+         已存在通知行（翻旧史懒加载的历史通知）记「旧」，贴着末尾的保持
+         可触发——重启 / 重开页面正好停在截断处是最需要继续的场景，每个
+         绑定至多触发一次；② 只处理此后新出现的通知行；③ 通知行必须贴近
+         滚动内容末尾；
        - 防循环：同一会话连续自动继续最多 10 次；轮次正常收尾（转空闲且
          无新通知）、切会话即清零；到顶只提示一次，手动发送可接着跑；
        - 延迟 1.6s 发送，发送前复核全部守卫——延迟窗口内用户打字 / 聚焦
@@ -132,7 +134,10 @@
             if (scroller === null) return 0
             const nr = notice.getBoundingClientRect()
             const sr = scroller.getBoundingClientRect()
-            return Math.max(0, (sr.bottom - nr.bottom) + (scroller.scrollHeight - scroller.scrollTop - sr.bottom))
+            /* 内容坐标系：通知行底部到内容末尾的距离 = 总内容长 - 通知底
+               偏移（视口无关；此前公式混用视口坐标，滚动器顶上有头部时
+               会少算一段，偏保守方向）。 */
+            return Math.max(0, (scroller.scrollHeight - scroller.scrollTop) - (nr.bottom - sr.top))
           } catch { return 0 }
         }
 
@@ -147,14 +152,18 @@
         const cancelPending = () => {
           if (pending !== 0) { clearTimeout(pending); pending = 0 }
         }
-        /* 绑定 / 切会话：把现存通知行全部记「旧」，连击清零。 */
+        /* 绑定 / 切会话：连击清零；现存通知行只把「距末尾远的历史通知」
+           记「旧」，贴着末尾的保持可触发——重启 / 重开页面停在截断处，
+           正是重启后最需要自动继续的场景（每个绑定至多触发一次）。 */
         const rebase = (next) => {
           cancelPending()
           sid = next
           count = 0
           capToasted = false
           consumed = new WeakSet()
-          for (const row of notices()) consumed.add(row)
+          for (const row of notices()) {
+            if (tailGap(row) > TAIL_GAP_PX) consumed.add(row)
+          }
         }
         const sessionIdle = (snap) => {
           if (snap === null) return false
@@ -193,7 +202,15 @@
           try {
             if (!settings.isEnabled('auto-continue')) return
             const next = currentSid()
-            if (next !== sid) { rebase(next); lastRunning = false; return }
+            if (next !== sid) {
+              /* 会话列表瞬时抖动会让 currentSid() 短暂返回 undefined：
+                 不重置基线、本轮跳过——重置会把刚出现的新通知误标「旧」，
+                 表现为「时灵时不灵」。 */
+              if (next === undefined) return
+              rebase(next)
+              lastRunning = false
+              return
+            }
             if (sid === undefined) return
             const snap = sessionSnap(sid)
             const running = snap !== null && snap.running === true
@@ -231,9 +248,24 @@
 
         const poll = setInterval(tick, POLL_MS)
 
+        /* 诊断面：控制台 window.__dshAutoContinueStatus() 查看当前判定
+           状态（绑定会话 / 连击 / 待发 / 通知行 tailGap 与消费标记）。 */
+        window.__dshAutoContinueStatus = () => ({
+          sid,
+          count,
+          pending: pending !== 0,
+          titles: liveTitles(),
+          notices: notices().map(row => ({
+            tailGap: tailGap(row),
+            consumed: consumed.has(row),
+            text: String(row.textContent ?? '').slice(0, 48),
+          })),
+        })
+
         return () => {
           clearInterval(poll)
           cancelPending()
+          try { delete window.__dshAutoContinueStatus } catch { /* 忽略 */ }
           if (toastTimer !== 0) clearTimeout(toastTimer)
           if (toastEl !== null) { try { toastEl.remove() } catch { /* 忽略 */ } toastEl = null }
         }
