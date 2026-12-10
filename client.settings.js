@@ -98,8 +98,8 @@
         descEn: 'Immersive reading on touch devices (reload to apply)' },
       { id: 'auto-continue', group: 'func', instant: true,
         zh: '输出截断自动继续', en: 'Auto-continue on truncation',
-        descZh: '检测到「已达到输出 token 上限」且会话空闲、输入框为空时，约 1.6 秒后自动发送「继续」；单轮最多连发 10 次，打字即取消',
-        descEn: 'When a turn ends at the output token limit while idle with an empty composer, auto-send 继续 after ~1.6s; up to 10 per chain, typing cancels' },
+        descZh: '检测到「已达到输出 token 上限」且会话空闲、输入框为空时，约 1.6 秒后自动发送「继续」；后台会话经 ctbTurnEnd 投影全量监控（切回即续，5 分钟内有效），单轮最多连发 10 次，打字即取消',
+        descEn: 'When a turn ends at the output token limit while idle with an empty composer, auto-send 继续 after ~1.6s; background sessions are watched via the ctbTurnEnd projection; up to 10 per chain, typing cancels' },
     ]
     const REGISTRY = new Map(FEATURES.map(f => [f.id, f]))
 

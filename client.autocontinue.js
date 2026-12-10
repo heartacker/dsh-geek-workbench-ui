@@ -25,6 +25,15 @@
          message.maxTokens / .hint 的当前语言官方译文（随界面语言与官方
          改词自动跟随，未命中 key 自动剔除），官方 8 语标题仅作老运行时
          无 locale 服务时的兜底；
+        - 后台会话监控（v1.23.0）：宿主半注册 ctbTurnEnd 会话投影（折叠
+          turn/end 的 reason.kind === 'max-tokens'），经 session-projection
+          seam 下发到所有挂载会话——客户端对「非当前观看」的会话按投影
+          信号补发「继续」，无 DOM 依赖（后台会话没有对话视图）。首见
+          会话仅当正停在 5 分钟内的截断上才视为可续（页面重开 / 刚重启
+          的常态），更早的历史截断只记基线；链上限 / 空闲守卫与前台共用，
+          后台发送不弹 toast（标签条「运行中」分区即反馈）。当前观看的
+          会话仍由 DOM 逻辑独占（有输入框守卫），两条通路以 10 秒去重窗
+          互斥；
        - 纯观察（700ms 轮询 + 官方 send），不改官方 DOM；设置中心「输出
          截断自动继续」即时启停。 */
     const init = (ctx, settings) => {
@@ -33,6 +42,9 @@
         const DELAY_MS = 1600       /* 通知出现 → 发送的延迟 */
         const POLL_MS = 700         /* 轮询周期（通知行常驻，轮询不会漏） */
         const TAIL_GAP_PX = 800     /* 通知行距内容末尾超过此值 = 历史通知 */
+        const BG_FRESH_MS = 300000  /* 后台截断的可续时效（5 分钟内的才算新鲜） */
+        const SEND_DEDUPE_MS = 10000 /* 前台 / 后台两通路的发送去重窗 */
+        const CTB_TURN_END_KEY = 'ctbTurnEnd' /* 与宿主半投影 key 保持一致 */
         /* 通知标题的 i18n key（chat 命名空间）：运行时经 ctx.locale 实时取
            当前语言译文做匹配 needle——官方改词 / 切语言 / 新增语言都跟随。
            key 未注册时 bind() 会原样返回 key 本身，据此剔除，绝不拿「键名」
@@ -141,6 +153,72 @@
           } catch { return 0 }
         }
 
+        /* ---- 后台会话簿记（ctbTurnEnd 投影驱动）----
+           bg: sid → { seenTurn, sentTurn, count }；lastAutoSend: sid → ts
+           （前台 / 后台两通路共用的发送去重）；bgTimers: sid → 定时器。 */
+        const bg = new Map()
+        const bgTimers = new Map()
+        const lastAutoSend = new Map()
+        const scheduleBg = (key, turn, nth) => {
+          const timer = setTimeout(() => {
+            bgTimers.delete(key)
+            try {
+              if (!settings.isEnabled('auto-continue')) return
+              if (key === currentSid()) return /* 已切到前台：DOM 逻辑接管 */
+              const value = ctx.sessions.list.getSnapshot()
+                ?.projectionsBySession?.[key]?.values?.[CTB_TURN_END_KEY]
+              if (value === null || typeof value !== 'object') return
+              if (value.truncated !== true || value.turn !== turn) return
+              if (!sessionIdle(sessionSnap(key))) return
+              const actx = ctx.sessions.scope(key)
+              const conversation = actx === undefined ? undefined : actx.get('conversation')
+              if (conversation === undefined || conversation === null || typeof conversation.send !== 'function') return
+              void Promise.resolve(conversation.send('继续')).then(
+                () => {
+                  lastAutoSend.set(key, Date.now())
+                  if (key === currentSid()) toast('已自动发送「继续」（第 ' + nth + ' 次）')
+                },
+                () => { const st = bg.get(key); if (st !== undefined) st.count = Math.max(0, nth - 1) },
+              )
+            } catch { /* 下轮再试 */ }
+          }, DELAY_MS)
+          bgTimers.set(key, timer)
+        }
+        const scanBackground = () => {
+          let listSnap
+          try { listSnap = ctx.sessions.list.getSnapshot() } catch { return }
+          const projections = listSnap?.projectionsBySession
+          if (projections === null || typeof projections !== 'object') return
+          for (const key of Object.keys(projections)) {
+            if (key === sid) continue /* 观看中的会话：DOM 逻辑独占 */
+            const value = projections[key]?.values?.[CTB_TURN_END_KEY]
+            if (value === null || typeof value !== 'object') continue
+            const turn = value.turn
+            if (typeof turn !== 'number') continue
+            const known = bg.get(key)
+            if (known === undefined) {
+              /* 首见：正停在 5 分钟内的截断上（页面重开 / 刚重启的常态）
+                 视为可续；更早的历史截断只记基线，绝不误发。 */
+              const actionable = value.truncated === true
+                && typeof value.time === 'number'
+                && Date.now() - value.time <= BG_FRESH_MS
+              bg.set(key, { seenTurn: turn, sentTurn: actionable ? -1 : turn, count: 0 })
+              if (!actionable) continue
+            } else if (turn === known.seenTurn) {
+              continue /* 无变化 */
+            } else {
+              known.seenTurn = turn
+              if (value.truncated !== true) { known.count = 0; continue } /* 正常收尾：连击清零 */
+            }
+            const st = bg.get(key)
+            if (turn === st.sentTurn || st.count >= MAX_CHAIN) continue
+            if (!sessionIdle(sessionSnap(key))) continue
+            st.count += 1
+            st.sentTurn = turn
+            scheduleBg(key, turn, st.count)
+          }
+        }
+
         /* ---- 跟踪态：当前会话 / 连击计数 / 通知基线 ---- */
         let sid
         let count = 0
@@ -178,6 +256,8 @@
             if (!settings.isEnabled('auto-continue')) return
             if (currentSid() !== sid) return
             if (draftText() !== '' || composerFocused()) return
+            const lastSentAt = lastAutoSend.get(sid)
+            if (lastSentAt !== undefined && Date.now() - lastSentAt < SEND_DEDUPE_MS) return
             if (!sessionIdle(sessionSnap(sid))) return
             const actx = ctx.sessions.scope(sid)
             const conversation = actx === undefined ? undefined : actx.get('conversation')
@@ -186,7 +266,10 @@
               return
             }
             void Promise.resolve(conversation.send('继续')).then(
-              () => { toast('已自动发送「继续」（第 ' + nth + ' 次）') },
+              () => {
+                lastAutoSend.set(sid, Date.now())
+                toast('已自动发送「继续」（第 ' + nth + ' 次）')
+              },
               (error) => {
                 count = Math.max(0, nth - 1)
                 toast('自动继续失败：' + String(error?.message ?? error))
@@ -201,6 +284,7 @@
         const tick = () => {
           try {
             if (!settings.isEnabled('auto-continue')) return
+            scanBackground()
             const next = currentSid()
             if (next !== sid) {
               /* 会话列表瞬时抖动会让 currentSid() 短暂返回 undefined：
@@ -254,6 +338,7 @@
           sid,
           count,
           pending: pending !== 0,
+          background: Object.fromEntries([...bg].map(([key, st]) => [key, { ...st }])),
           titles: liveTitles(),
           notices: notices().map(row => ({
             tailGap: tailGap(row),
@@ -265,6 +350,10 @@
         return () => {
           clearInterval(poll)
           cancelPending()
+          for (const timer of bgTimers.values()) clearTimeout(timer)
+          bgTimers.clear()
+          bg.clear()
+          lastAutoSend.clear()
           try { delete window.__dshAutoContinueStatus } catch { /* 忽略 */ }
           if (toastTimer !== 0) clearTimeout(toastTimer)
           if (toastEl !== null) { try { toastEl.remove() } catch { /* 忽略 */ } toastEl = null }
