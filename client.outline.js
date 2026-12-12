@@ -1,19 +1,25 @@
 ;window.__ModuleLoader__.load({
   id: 'dsh-geek-workbench-ui/client.outline.js',
   factory() {
-    /* ============ 对话大纲（左缘「大纲」栏：悬停速览 / 点击常驻 + Ctrl+Shift+O） ============
+    /* ============ 对话大纲（左缘「大纲」栏：悬停速览 / 📌 图钉固定 + Ctrl+Shift+O） ============
        把手贴聊天列左缘：折叠态悬停即浮出速览（移开自动收回），点击把手 /
-       Ctrl+Shift+O 常驻展开。展开的面板全高、贴聊天列左缘（盖住把手位置），
-       头部按钮语境化——速览态「常驻」固定、常驻态 « 收起。一问一答：
+       Ctrl+Shift+O 图钉固定展开。展开的面板全高、贴聊天列左缘（盖住把手
+       位置），头部双钮各司其职——「📌 图钉」切换常驻（点亮 = 嵌入式侧栏，
+       再点取消：指针在面板上时退回悬停速览、移开自动收，否则直接收起），
+       « / Esc 一律整面收起。一问一答：
        每组默认只显示「用户提问 + 最后一条 AI 回答」两条，中间的过程
        步骤折叠为「N 个过程」行（点击展开全部）；首条用户消息之前
        的轮次作顶层条目；过滤时自动展开只显示命中。 */
+
+    /* 图钉（常驻开关）图标：lucide pin 同形（24 视框描边 2 ≈ 本插件
+       16 视框描边 1.3 的视觉重量）；固定态由 CSS 填充钉身为实心。 */
+    const PIN_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 17v5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>'
 
     const mount = ({ ctx, settings, root, collectConversationTurns, matchQuery, findSidebarEl, showToast }) => {
       const outlineRail = document.createElement('button')
       outlineRail.type = 'button'
       outlineRail.className = 'dsh-ctb-outline-rail'
-      outlineRail.title = '对话大纲（Ctrl+Shift+O）：悬停速览，点击常驻开关'
+      outlineRail.title = '对话大纲（Ctrl+Shift+O）：悬停速览，点击图钉固定'
       outlineRail.innerHTML = '<span>大</span><span>纲</span>'
       const outlinePanel = document.createElement('div')
       outlinePanel.className = 'dsh-ctb-outline-panel'
@@ -310,7 +316,7 @@
         outlineRenderedSig = outlineTurnSignature()
       }
 
-      outlinePanel.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话大纲</span><button type="button" class="mclear" title="收起（Esc）">«</button></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
+      outlinePanel.innerHTML = '<div class="dsh-ctb-outline-head"><span>对话大纲</span><span class="hbtns"><button type="button" class="mpin" title="图钉固定为常驻面板">' + PIN_SVG + '</button><button type="button" class="mclear" title="收起（Esc）">«</button></span></div><div class="dsh-ctb-outline-tools"><input type="text" placeholder="过滤（支持拼音）…" /><button type="button" class="code-btn">含代码</button><button type="button" class="ref-btn" title="刷新">↻</button></div><div class="dsh-ctb-outline-list"></div>'
       const outlineInput = outlinePanel.querySelector('input')
       const outlineCodeBtn = outlinePanel.querySelector('.code-btn')
       outlineInput.addEventListener('input', () => { outlineQuery = outlineInput.value; renderOutlinePanel() })
@@ -328,7 +334,18 @@
         outlineCodeBtn.removeAttribute('data-on')
       }
       const outlineToggleBtn = outlinePanel.querySelector('.mclear')
-      outlineToggleBtn.addEventListener('click', () => toggleOutline())
+      /* « 收起：速览态与常驻态一律整面收起（Esc / 点外部同款）。 */
+      outlineToggleBtn.addEventListener('click', () => setOutlinePinned(false))
+      /* 📌 图钉：点亮 = 常驻嵌入；再点取消——指针在面板上时退回悬停
+         速览（移开自动收回，不闪断），否则直接收起（键盘触发 :hover
+         为假，同样直接收起）。 */
+      const outlinePinBtn = outlinePanel.querySelector('.mpin')
+      outlinePinBtn.addEventListener('click', () => {
+        if (!outlinePinned) { setOutlinePinned(true); return }
+        outlinePinned = false
+        outlinePeek = outlinePanel.matches(':hover')
+        applyOutlineOpen()
+      })
 
       const outlineSidebarObserver = new ResizeObserver(() => { syncOutlinePlace() })
       const outlineBurst = () => {
@@ -384,9 +401,8 @@
         applyOutlineDock()
         outlineRail.style.visibility = visible ? 'hidden' : ''
         outlineRail.toggleAttribute('data-on', outlinePinned)
-        if (outlinePeek && !outlinePinned) { outlineToggleBtn.textContent = '常驻'; outlineToggleBtn.title = '固定为常驻面板' }
-        else { outlineToggleBtn.textContent = '«'; outlineToggleBtn.title = '收起（Esc）' }
-        outlineToggleBtn.toggleAttribute('data-pin', outlinePeek && !outlinePinned)
+        outlinePinBtn.toggleAttribute('data-on', outlinePinned)
+        outlinePinBtn.title = outlinePinned ? '已图钉固定 · 点击取消（回到悬停速览）' : '图钉固定为常驻面板'
         if (visible) { trackOutlinePlace(); renderOutlinePanel(); scheduleOutlineSettle() }
         else resetOutlineFilter()
       }
