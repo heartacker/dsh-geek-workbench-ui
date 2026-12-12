@@ -68,7 +68,8 @@
         /* 边缘滑动手势（mobile-swipe）：与沉浸模块独立，逐次触控即时启停。 */
         gestures.init(ctx, settings)
         /* 输出截断自动继续（auto-continue）：监控官方 max-tokens 通知行，
-           空闲且输入框为空时延迟自动发送「继续」（官方 forge 同款 send 通路）。 */
+           空闲且最近无敲键时延迟自动发送「继续」（官方 forge 同款 send
+           通路；滞留焦点不算打字，被拦通知保持待决、停手即续）。 */
         autoContinue.init(ctx, settings)
         chatFold.init(ctx, settings, transcript)
         /* 服务器切换（换心不换皮）：入驻连接中心下半分区（面板 + 远程侧「返回」胶囊）。

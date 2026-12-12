@@ -8,19 +8,26 @@
        - 触发条件（全部满足）：设置开启；正在观看的会话；通知行是观察期
          内新出现且贴近内容末尾（翻旧史懒加载出的历史通知不触发）；会话
          空闲（不 running / 未移除 / 打开态 / 非子智能体 / 无待提交）；输入
-         框无草稿且未聚焦（用户在打字 = 想自己说话，绝不代发）；
+         框无草稿且最近 8 秒无敲键（用户在打字 = 想自己说话，绝不代发——
+         但「聚焦」本身不算打字：官方 composer 发送后焦点常驻输入框，滞留
+         焦点不是意图信号，只认 composer 内真实的 keydown / input 事件）；
        - 发送通路与官方 forge 插件同款：ctx.sessions.scope(sid)
          .get('conversation').send('继续')——原文进对话当用户消息，与手动
          发送完全同路（mode=queue，失败落 promptError）；
-       - 防误触发三重新鲜度：① 会话切换 / 首次绑定时，把距内容末尾远的
+       - 防误触发新鲜度：① 会话切换 / 首次绑定时，把距内容末尾远的
          已存在通知行（翻旧史懒加载的历史通知）记「旧」，贴着末尾的保持
          可触发——重启 / 重开页面正好停在截断处是最需要继续的场景，每个
-         绑定至多触发一次；② 只处理此后新出现的通知行；③ 通知行必须贴近
-         滚动内容末尾；
-       - 防循环：同一会话连续自动继续最多 10 次；轮次正常收尾（转空闲且
-         无新通知）、切会话即清零；到顶只提示一次，手动发送可接着跑；
-       - 延迟 1.6s 发送，发送前复核全部守卫——延迟窗口内用户打字 / 聚焦
-         输入框 / 会话恢复运行 / 切会话都静默取消；
+         绑定至多触发一次（宿主 ctbTurnEnd 投影可用时按其截断时间复核
+         5 分钟新鲜度，与后台通路同规则）；② 通知行必须贴近滚动内容末尾；
+       - 守卫暂不满足不吞通知：通知行进「待决」而非即记「已消费」——被
+         敲键 / 空闲守卫拦下的通知保持待决、每轮重试，直至发送成功 /
+         新轮开跑（已被人工续上）/ 超过 5 分钟时效 / 沉底成历史；运行中
+         新挂载的通知直接记旧（其截断已被排队消息续上）；
+       - 防循环：同一会话连续自动继续最多 10 次（仅发送成功才计数）；
+         轮次正常收尾（转空闲且无可续通知）、切会话即清零；到顶只提示
+         一次，手动发送可接着跑；
+       - 延迟 1.6s 发送，发送前复核全部守卫——延迟窗口内用户打字 / 会话
+         恢复运行 / 切会话都静默取消（取消后通知仍待决，停手即续）；
        - 通知识别不硬编码文案：优先经 ctx.locale.bind('chat') 实时取
          message.maxTokens / .hint 的当前语言官方译文（随界面语言与官方
          改词自动跟随，未命中 key 自动剔除），官方 8 语标题仅作老运行时
@@ -38,10 +45,12 @@
          截断自动继续」即时启停。 */
     const init = (ctx, settings) => {
       ctx.effect(() => {
-        const MAX_CHAIN = 10        /* 单轮链最多自动继续次数 */
+        const MAX_CHAIN = 10        /* 单轮链最多自动继续次数（仅成功发送计数） */
         const DELAY_MS = 1600       /* 通知出现 → 发送的延迟 */
         const POLL_MS = 700         /* 轮询周期（通知行常驻，轮询不会漏） */
         const TAIL_GAP_PX = 800     /* 通知行距内容末尾超过此值 = 历史通知 */
+        const TYPING_FRESH_MS = 8000 /* 敲键后此窗口内视为「用户在打字」 */
+        const NOTICE_TTL_MS = 300000 /* 待决通知的可续时效（与后台 5 分钟同规则） */
         const BG_FRESH_MS = 300000  /* 后台截断的可续时效（5 分钟内的才算新鲜） */
         const SEND_DEDUPE_MS = 10000 /* 前台 / 后台两通路的发送去重窗 */
         const CTB_TURN_END_KEY = 'ctbTurnEnd' /* 与宿主半投影 key 保持一致 */
@@ -131,12 +140,22 @@
         const draftText = () => {
           try { return String(document.querySelector('[data-lexical-editor]')?.textContent ?? '').trim() } catch { return '' }
         }
-        const composerFocused = () => {
+        /* 敲键跟踪：composer 内的 keydown / input 才刷新时间戳。官方
+           composer 发送后焦点常驻输入框——「聚焦」不是意图信号（把滞留
+           焦点当打字，曾让观看中的会话在被盯着的整段时间永不自动继续）；
+           真实敲键后 TYPING_FRESH_MS 窗口内视为「用户在打字」，绝不代发。
+           捕获阶段监听 document、纯观察不拦截不改行为。 */
+        let lastTypedAt = 0
+        const onComposerKey = (event) => {
           try {
-            const editor = document.querySelector('[data-lexical-editor]')
-            return editor !== null && editor.contains(document.activeElement)
-          } catch { return false }
+            const target = event.target
+            if (target instanceof Element && target.closest('[data-lexical-editor]') !== null) lastTypedAt = Date.now()
+          } catch { /* 忽略 */ }
         }
+        document.addEventListener('keydown', onComposerKey, true)
+        document.addEventListener('input', onComposerKey, true)
+        const composerBusy = () => draftText() !== ''
+          || (lastTypedAt !== 0 && Date.now() - lastTypedAt < TYPING_FRESH_MS)
         /* 通知行到滚动内容末尾的距离（视口无关）：翻旧史懒加载出的老通知
            距末尾很远，绝不触发。 */
         const tailGap = (notice) => {
@@ -219,28 +238,53 @@
           }
         }
 
-        /* ---- 跟踪态：当前会话 / 连击计数 / 通知基线 ---- */
+        /* ---- 跟踪态：当前会话 / 连击计数 / 通知待决表 ----
+           pendingRows: 通知行 → 首见时刻（待决 = 守卫暂不满足仍可重试）；
+           consumed: 已落定（发送过 / 已被续上 / 超时 / 历史化）的通知行。 */
         let sid
         let count = 0
         let capToasted = false
         let consumed = new WeakSet()
+        let pendingRows = new Map()
         let lastRunning = false
-        let pending = 0
+        let armed = 0
 
-        const cancelPending = () => {
-          if (pending !== 0) { clearTimeout(pending); pending = 0 }
+        const cancelSend = () => {
+          if (armed !== 0) { clearTimeout(armed); armed = 0 }
+        }
+        const settle = (row) => {
+          pendingRows.delete(row)
+          consumed.add(row)
+        }
+        const settleAll = () => {
+          for (const row of pendingRows.keys()) consumed.add(row)
+          pendingRows.clear()
         }
         /* 绑定 / 切会话：连击清零；现存通知行只把「距末尾远的历史通知」
-           记「旧」，贴着末尾的保持可触发——重启 / 重开页面停在截断处，
-           正是重启后最需要自动继续的场景（每个绑定至多触发一次）。 */
+           记「旧」，贴着末尾的进待决——重启 / 重开页面停在截断处，
+           正是重启后最需要自动继续的场景（每个绑定至多触发一次）。
+           宿主 ctbTurnEnd 投影可用时复核新鲜度：正停的截断超过 5 分钟、
+           或末轮非截断收尾 → 只记基线不种子（与后台通路同规则）；投影
+           缺席（老运行时）维持纯 DOM 判定。 */
         const rebase = (next) => {
-          cancelPending()
+          cancelSend()
           sid = next
           count = 0
           capToasted = false
           consumed = new WeakSet()
+          pendingRows = new Map()
+          let stale = false
+          try {
+            const value = ctx.sessions.list.getSnapshot()
+              ?.projectionsBySession?.[next]?.values?.[CTB_TURN_END_KEY]
+            if (value !== null && typeof value === 'object') {
+              if (value.truncated !== true) stale = true
+              else if (typeof value.time === 'number' && Date.now() - value.time > BG_FRESH_MS) stale = true
+            }
+          } catch { /* 忽略：走纯 DOM 判定 */ }
           for (const row of notices()) {
-            if (tailGap(row) > TAIL_GAP_PX) consumed.add(row)
+            if (stale || tailGap(row) > TAIL_GAP_PX) consumed.add(row)
+            else pendingRows.set(row, Date.now())
           }
         }
         const sessionIdle = (snap) => {
@@ -251,11 +295,11 @@
           if (Array.isArray(snap.pendingSubmissions) && snap.pendingSubmissions.length > 0) return false
           return true
         }
-        const sendContinue = (nth) => {
+        const sendContinue = () => {
           try {
             if (!settings.isEnabled('auto-continue')) return
             if (currentSid() !== sid) return
-            if (draftText() !== '' || composerFocused()) return
+            if (composerBusy()) return
             const lastSentAt = lastAutoSend.get(sid)
             if (lastSentAt !== undefined && Date.now() - lastSentAt < SEND_DEDUPE_MS) return
             if (!sessionIdle(sessionSnap(sid))) return
@@ -263,21 +307,24 @@
             const conversation = actx === undefined ? undefined : actx.get('conversation')
             if (conversation === undefined || conversation === null || typeof conversation.send !== 'function') {
               toast('自动继续失败：conversation 服务不可用')
+              settleAll()
               return
             }
             void Promise.resolve(conversation.send('继续')).then(
               () => {
                 lastAutoSend.set(sid, Date.now())
-                toast('已自动发送「继续」（第 ' + nth + ' 次）')
+                count += 1 /* 仅成功发送计数：中止 / 失败不占连击额度 */
+                toast('已自动发送「继续」（第 ' + count + ' 次）')
+                settleAll()
               },
               (error) => {
-                count = Math.max(0, nth - 1)
                 toast('自动继续失败：' + String(error?.message ?? error))
+                settleAll() /* 放弃本次截断，防每 2 秒重试刷屏 */
               },
             )
           } catch (error) {
-            count = Math.max(0, nth - 1)
             toast('自动继续失败：' + String(error?.message ?? error))
+            settleAll()
           }
         }
 
@@ -298,16 +345,37 @@
             if (sid === undefined) return
             const snap = sessionSnap(sid)
             const running = snap !== null && snap.running === true
-            /* 新通知行（观察期内新挂载的）；逐条记「旧」，每条至多触发一次。 */
-            const fresh = notices().filter(row => !consumed.has(row))
-            for (const row of fresh) consumed.add(row)
-            if (running) { lastRunning = true; return }
-            if (lastRunning) {
-              /* 刚从运行转空闲：无新通知 = 轮次正常收尾，连击清零。 */
-              lastRunning = false
-              if (fresh.length === 0) { count = 0; capToasted = false; return }
+            const live = notices()
+            /* 新通知行入待决（不再即记「已消费」：守卫暂不满足时保留重试
+               资格，停手即续）；运行中新挂载的通知直接落定——它的截断已被
+               排队消息续上（turn/end → turn/start 同拍），绝不能触发。 */
+            for (const row of live) {
+              if (consumed.has(row) || pendingRows.has(row)) continue
+              if (running) settle(row)
+              else pendingRows.set(row, Date.now())
             }
-            if (fresh.length === 0 || snap === null) return
+            if (running) {
+              /* 新轮开跑（含自动续上的下一轮）：此前待决的截断通知全部
+                 落定，并撤下待发送定时器（发送前守卫也会复核兜底）。 */
+              if (!lastRunning) { settleAll(); cancelSend() }
+              lastRunning = true
+              return
+            }
+            /* 待决维护：已卸载（DOM 回收 / 翻走）、超时、沉底的通知落定。 */
+            const liveSet = new Set(live)
+            const now = Date.now()
+            for (const row of [...pendingRows.keys()]) {
+              if (!liveSet.has(row)
+                || now - pendingRows.get(row) > NOTICE_TTL_MS
+                || tailGap(row) > TAIL_GAP_PX) settle(row)
+            }
+            const eligible = live.filter(row => pendingRows.has(row))
+            if (lastRunning) {
+              /* 刚从运行转空闲：无可续通知 = 轮次正常收尾，连击清零。 */
+              lastRunning = false
+              if (eligible.length === 0) { count = 0; capToasted = false; return }
+            }
+            if (eligible.length === 0 || snap === null) return
             if (count >= MAX_CHAIN) {
               if (!capToasted) {
                 capToasted = true
@@ -316,16 +384,14 @@
               return
             }
             if (!sessionIdle(snap)) return
-            /* 取最新一条新通知，且必须贴近内容末尾。 */
-            const notice = fresh[fresh.length - 1]
-            if (tailGap(notice) > TAIL_GAP_PX) return
-            if (draftText() !== '' || composerFocused()) return
-            count += 1
-            const nth = count
-            cancelPending()
-            pending = setTimeout(() => {
-              pending = 0
-              sendContinue(nth) /* 发送前复核全部守卫（延迟窗口内用户可能已介入） */
+            /* 敲键守卫不满足就等下一轮（通知仍待决，用户停手 8 秒后自动
+               续上——不再一次拦定、永久吞掉）。通知保持待决期间不得反复
+               重置发送定时器（否则 700ms 轮询会让 1.6s 永远到不了期）。 */
+            if (composerBusy()) return
+            if (armed !== 0) return
+            armed = setTimeout(() => {
+              armed = 0
+              sendContinue() /* 发送前复核全部守卫（延迟窗口内用户可能已介入） */
             }, DELAY_MS)
           } catch { /* 轮询失败：下轮再试 */ }
         }
@@ -333,15 +399,17 @@
         const poll = setInterval(tick, POLL_MS)
 
         /* 诊断面：控制台 window.__dshAutoContinueStatus() 查看当前判定
-           状态（绑定会话 / 连击 / 待发 / 通知行 tailGap 与消费标记）。 */
+           状态（绑定会话 / 连击 / 待发 / 敲键新鲜度 / 通知行待决与消费标记）。 */
         window.__dshAutoContinueStatus = () => ({
           sid,
           count,
-          pending: pending !== 0,
+          armed: armed !== 0,
+          typingAgeMs: lastTypedAt === 0 ? null : Date.now() - lastTypedAt,
           background: Object.fromEntries([...bg].map(([key, st]) => [key, { ...st }])),
           titles: liveTitles(),
           notices: notices().map(row => ({
             tailGap: tailGap(row),
+            pendingAgeMs: pendingRows.has(row) ? Date.now() - pendingRows.get(row) : null,
             consumed: consumed.has(row),
             text: String(row.textContent ?? '').slice(0, 48),
           })),
@@ -349,7 +417,10 @@
 
         return () => {
           clearInterval(poll)
-          cancelPending()
+          cancelSend()
+          document.removeEventListener('keydown', onComposerKey, true)
+          document.removeEventListener('input', onComposerKey, true)
+          pendingRows.clear()
           for (const timer of bgTimers.values()) clearTimeout(timer)
           bgTimers.clear()
           bg.clear()
