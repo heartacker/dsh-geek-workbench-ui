@@ -67,6 +67,7 @@
         const tabsLogic = await require.async('./client.tabs.js')
         const outlineMod = await require.async('./client.outline.js')
         const historyMod = await require.async('./client.history.js')
+        const filesFold = await require.async('./client.filesfold.js')
         /* 片段库：composer 工具行内嵌触发（conversation.input.right 槽位，
            模型选择器左边）+ 锚定速选浮层 + 管理模态（原 client.js 平移）。 */
         const snippets = await require.async('./client.snippets.js')
@@ -87,6 +88,10 @@
         }
         /* 边缘滑动手势（mobile-swipe）：与沉浸模块独立，逐次触控即时启停。 */
         gestures.init(ctx, settings)
+        /* 工作区折叠按钮（ws-fold）：官方文件树搜索行尾注入「折叠」钮，
+           代点本面板官方开关收起文件树（免去找预览头部最右端的开关）。
+           纯 DOM 观察 + 设置开关即时启停，全端生效（含手机文件预览）。 */
+        filesFold.init(ctx, settings)
         /* 输出截断自动继续（auto-continue）：监控官方 max-tokens 通知行，
            空闲且最近无敲键时延迟自动发送「继续」（官方 forge 同款 send
            通路；滞留焦点不算打字，被拦通知保持待决、停手即续）。 */
@@ -166,7 +171,7 @@
           for (const ghost of document.querySelectorAll(
             '.dsh-ctb-bar, .dsh-ctb-tabs, .dsh-ctb-menu, .dsh-ctb-wsmenu, .dsh-ctb-share, '
             + '.dsh-ctb-connect, .dsh-ctb-settings, .dsh-ctb-tabmenu, .dsh-ctb-monitor, .dsh-ctb-outline-rail, '
-            + '.dsh-ctb-outline-panel, .dsh-ss-panel',
+            + '.dsh-ctb-outline-panel, .dsh-ss-panel, [data-ctb-files-fold]',
           )) ghost.remove()
           /* 样式注入已上移为全端 effect（titlebar-tools: global styles）。 */
 
@@ -378,7 +383,8 @@
           /* 按工作区分组（显示层开关，默认关）：开 = 运行区与未读区内部按
              工作区列表顺序分组（同区同工作区保持原相对序，稳定排序）；
              已读区与三区队列存储一律不动——「区内永不重排」契约保留在
-             队列层，关掉开关即还原原顺序。开关项在工作区下拉左列底部。 */
+             队列层，关掉开关即还原原顺序。这是「执行的动作」而非设置：
+             开关项在工作区下拉最前面（左列首行），与底部「设置」组分开。 */
           let tabsWsGroup = false
           try { tabsWsGroup = localStorage.getItem('dsh-ctb-tabs-wsgroup') === '1' } catch { /* 忽略 */ }
           const setTabsWsGroup = (on) => {
@@ -444,6 +450,29 @@
             const left = document.createElement('div')
             left.className = 'wcol-l'
             left.style.cssText = 'flex:0 0 172px;max-height:52vh;overflow-y:auto;border-right:0.5px solid var(--dsw-alias-border-l3);padding-right:4px;margin-right:-2px;'
+            /* 最前：按工作区分组——即时视图动作（从底部「设置」组迁来）。
+               ⇄ 图标常显（开 = 主色点亮），不用 ✓ 勾选语义：它是「切一下」
+               的动作行，与下面的工作区列表、底部的设置组三者视觉分区。 */
+            const grpBtn = document.createElement('button')
+            grpBtn.type = 'button'
+            grpBtn.className = 'item grp-action'
+            if (tabsWsGroup) grpBtn.setAttribute('data-on', '')
+            const grpIco = document.createElement('span')
+            grpIco.className = 'gico'
+            grpIco.textContent = '⇄'
+            const grpTxt = document.createElement('span')
+            grpTxt.className = 'txt'
+            grpTxt.textContent = '按工作区分组'
+            grpBtn.append(grpIco, grpTxt)
+            grpBtn.title = '运行区与未读区内部按工作区分组排列（已读区不动；关闭即还原原顺序）'
+            grpBtn.addEventListener('click', () => {
+              setTabsWsGroup(!tabsWsGroup)
+              renderWsMenu()
+            })
+            left.appendChild(grpBtn)
+            const grpSep = document.createElement('div')
+            grpSep.className = 'grp-sep'
+            left.appendChild(grpSep)
             const lLabel = document.createElement('div')
             lLabel.className = 'label'
             lLabel.textContent = '工作区'
@@ -469,32 +498,15 @@
               })
               left.appendChild(item)
             }
-            /* 左列底部：标签条显示开关组（按工作区分组 / 隐藏已读 Tab，
-               切换不关菜单，勾选态即时回显）——分隔线带「设置」小节标签，
-               与顶部「工作区」标签对仗。 */
-            const grpSep = document.createElement('div')
-            grpSep.className = 'label'
-            grpSep.textContent = '设置'
-            grpSep.style.cssText = 'margin-top:5px;border-top:0.5px solid var(--dsw-alias-border-l3);padding-top:7px;'
-            left.appendChild(grpSep)
-            const grpBtn = document.createElement('button')
-            grpBtn.type = 'button'
-            grpBtn.className = 'item'
-            if (tabsWsGroup) grpBtn.setAttribute('data-on', '')
-            const grpCheck = document.createElement('span')
-            grpCheck.className = 'check'
-            grpCheck.textContent = '✓'
-            const grpTxt = document.createElement('span')
-            grpTxt.className = 'txt'
-            grpTxt.textContent = '按工作区分组'
-            grpBtn.appendChild(grpCheck)
-            grpBtn.appendChild(grpTxt)
-            grpBtn.title = '运行区与未读区内部按工作区分组排列（已读区不动；关闭即还原原顺序）'
-            grpBtn.addEventListener('click', () => {
-              setTabsWsGroup(!tabsWsGroup)
-              renderWsMenu()
-            })
-            left.appendChild(grpBtn)
+            /* 左列底部：标签条显示开关组（分区显示 / 工作区色标，切换不关
+               菜单，勾选态即时回显）——分隔线带「设置」小节标签，与顶部
+               「工作区」标签对仗；「按工作区分组」是动作不是设置，已迁至
+               菜单最前（左列首行）。 */
+            const setLabel = document.createElement('div')
+            setLabel.className = 'label'
+            setLabel.textContent = '设置'
+            setLabel.style.cssText = 'margin-top:5px;border-top:0.5px solid var(--dsw-alias-border-l3);padding-top:7px;'
+            left.appendChild(setLabel)
             /* 分区显示开关（设置组）：三区按条子顺序排列，切换不关菜单，勾选态即时回显。 */
             const zoneRow = (text, isOn, title, onClick) => {
               const btn = document.createElement('button')

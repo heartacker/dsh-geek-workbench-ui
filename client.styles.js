@@ -174,6 +174,13 @@
       '.dsh-ctb-wsmenu .item.ws-focus { background: var(--dsw-alias-interactive-bg-hover) }',
       '.dsh-ctb-wsmenu .item .txt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis }',
       '.dsh-ctb-wsmenu .item .cnt { flex: 0 0 auto; font-size: 11px; color: var(--dsw-alias-label-tertiary) }',
+      /* 按工作区分组：左列首行的「动作」行——⇄ 图标常显（非 ✓ 勾选语义），
+         开 = 主色点亮 + 半透明主色底，一眼区别于下方设置组的勾选行。 */
+      '.dsh-ctb-wsmenu .item.grp-action { margin-bottom: 2px; }',
+      '.dsh-ctb-wsmenu .item.grp-action .gico { width: 14px; flex: 0 0 auto; text-align: center; color: var(--dsw-alias-label-tertiary); font-size: 13px; }',
+      '.dsh-ctb-wsmenu .item.grp-action[data-on] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent); }',
+      '.dsh-ctb-wsmenu .item.grp-action[data-on], .dsh-ctb-wsmenu .item.grp-action[data-on] .gico { color: var(--dsw-alias-state-business-primary); font-weight: 600; }',
+      '.dsh-ctb-wsmenu .grp-sep { height: 0.5px; background: var(--dsw-alias-border-l3); margin: 4px 0 6px; flex: 0 0 auto; }',
       /* ---- 手机访问分区（连接中心上半区专用，纯内嵌形态）---- */
       '.dsh-ctb-share { padding: 0 12px 10px; font-family: var(--dsw-font-family); -webkit-app-region: no-drag; }',
       '.dsh-ctb-share .nets { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 10px }',
@@ -352,6 +359,13 @@
       'html:not([data-ctb-no-sidebar-status]) [class*="_sessionRow"] [class*="_pinIndicator"] { margin-inline-end: 14px }',
       'html:not([data-ctb-no-sidebar-status]) [class*="_sessionRow"] [class*="_slot"] > :not([class*="_visuallyHidden"]) {',
       '  position: absolute; right: 0px; top: 50%; transform: translateY(-50%); margin: 0;',
+      '}',
+      /* ---- 工作区折叠按钮（client.filesfold.js 注入官方文件树搜索行尾）----
+         按钮类名运行时克隆官方同行「显示隐藏」钮（css module 哈希随构建），
+         这里只兜底布局基本面（克隆失败 / 官方类名缺席时不至于裸奔）。 */
+      '[data-ctb-files-fold] {',
+      '  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;',
+      '  padding: 0; cursor: pointer;',
       '}',
       '.dsh-ctb-tabmenu {',
       '  position: fixed; z-index: 1150; min-width: 240px; max-width: 340px;',
@@ -576,7 +590,7 @@
       '  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);',
       '  color: var(--dsw-alias-state-business-primary); white-space: nowrap;',
       '}',
-      '/* ---- 对话大纲（左缘「大纲」栏：悬停速览 / 点击常驻，Ctrl+Shift+O；v1.8.0 玻璃拟态美化）---- */',
+      '/* ---- 对话大纲（左缘「大纲」栏：悬停速览 / 📌 图钉固定，Ctrl+Shift+O；v1.8.0 玻璃拟态美化）---- */',
       '/* 聊天在场门控：无聊天 DOM 的路由（设置页 / 插件市场等）整体隐身。 */',
       '.dsh-ctb-outline-rail[data-no-chat],',
       '.dsh-ctb-outline-panel[data-no-chat] { display: none !important; }',
@@ -651,10 +665,22 @@
       '  transition: color 120ms ease, background 120ms ease;',
       '}',
       '.dsh-ctb-outline-head .mclear:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }',
-      '.dsh-ctb-outline-head .mclear[data-pin] {',
+      /* 头部双钮容器：📌 图钉（常驻开关）+ « 收起。 */
+      '.dsh-ctb-outline-head .hbtns { display: inline-flex; align-items: center; gap: 2px; }',
+      '.dsh-ctb-outline-head .mpin {',
+      '  display: inline-flex; align-items: center; justify-content: center;',
+      '  width: 24px; height: 22px; padding: 0; border: 0; border-radius: 6px;',
+      '  background: transparent; color: var(--dsw-alias-label-tertiary);',
+      '  font: inherit; cursor: pointer;',
+      '  transition: color 120ms ease, background 120ms ease;',
+      '}',
+      '.dsh-ctb-outline-head .mpin:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }',
+      '.dsh-ctb-outline-head .mpin[data-on] {',
       '  color: var(--dsw-alias-state-business-primary);',
       '  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);',
       '}',
+      /* 图钉固定态：钉身描边填充为实心，与未固定态一眼区分。 */
+      '.dsh-ctb-outline-head .mpin[data-on] svg path:last-child { fill: currentColor; }',
       '.dsh-ctb-outline-tools { display: flex; gap: 4px; padding: 6px 8px 8px; }',
       '.dsh-ctb-outline-tools input {',
       '  flex: 1; min-width: 0; height: 26px; padding: 0 8px; border-radius: 7px;',
