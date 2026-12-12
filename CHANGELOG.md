@@ -1,3 +1,29 @@
+## [1.27.0] - 2026-12-12
+
+### 调整
+
+- **工作区切换器「按工作区分组」提为菜单首行动作**：分组是「执行的动作」
+  而非设置——从左列底部「设置」组迁出，置于左列首行：⇄ 图标常显（非 ✓
+  勾选语义），开 = 主色点亮 + 12% 主色底，与工作区列表、底部设置组三者
+  视觉分区；设置组保留分区显示 / 工作区色标；localStorage 键与即时
+  重渲染机制不变。
+
+### 修复
+
+- **自动继续对后台会话从未真正发送（1.23.0 起，必须点进会话才发）**：
+  旧通路读 projectionsBySession 并用 binding()/scope() 取快照与发送，
+  但后台会话没有存活 scope（官方语义：两者只借用已有 generation、从不
+  物化）——空闲判定恒假、发送拿不到 conversation。重写：触发改挂官方
+  tab 徽标同款全局状态线 ctx.uiSession.sessionStatus（api-session/status
+  广播每个会话的 running、不依赖视图），running→false 的收尾沿即评估；
+  截断判定轻读优先（refreshProjections，未装载过的会话是新鲜 RPC），
+  store 陈旧则经 sessions.using 打开会话实读（faceOf + 列表 store 按
+  fold.time 取最新）；发送同经 sessions.using（后台唯一合法通路），发送
+  后保持引用到本轮收尾（≤30 分钟）——scope 存活期间投影帧实时到达，
+  链式截断逐轮可续；空闲判定不依赖 binding（列表行 + sessionStatus 的
+  pendingInteraction，问答 / 审批待交互绝不代发）；启动期对空闲后台会话
+  播种一次（5 分钟内截断才续）。诊断面 __dshAutoContinueStatus 新增
+  bgBusy / bgRunning。
 ## [1.26.1] - 2026-12-12
 
 ### 修复
