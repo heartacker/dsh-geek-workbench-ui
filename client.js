@@ -821,8 +821,9 @@
             } catch { return false }
           }
           /* 链接模式：stable = 稳定收藏（mobile-entry 跳板，重启不失效）；
-             temp = 临时 token（重启即失效，适合临时分享）。 */
-          let shareMode = 'stable'
+             temp = 临时 token（重启即失效，适合临时分享）。默认 temp——
+             即拿即用的临时分享是高频场景，要跨重启收藏再点稳定收藏。 */
+          let shareMode = 'temp'
           let shareData = null
           let shareNetwork = ''
           const renderShare = () => {
