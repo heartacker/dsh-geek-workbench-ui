@@ -1,6 +1,6 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.25.1",
+  "version": "1.26.0",
   "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、服务器切换、侧栏细节",
   "type": "module",
   "license": "MIT",
@@ -95,7 +95,8 @@
     "test:tabs": "node test/tabs.mjs",
     "test:modulesdiag": "node test/modulesdiag.mjs",
     "test:mobilesettings": "node test/mobilesettings.mjs",
-    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets && npm run test:prefs && npm run test:tabs && npm run test:modulesdiag && npm run test:mobilesettings && npm run test:autocontinue-projection",
+    "test:snippet-sync": "node test/snippet-sync.mjs",
+    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets && npm run test:prefs && npm run test:tabs && npm run test:modulesdiag && npm run test:mobilesettings && npm run test:snippet-sync && npm run test:autocontinue-projection",
     "test:autocontinue-projection": "node --test test/autocontinue-projection.mjs"
   },
   "dsh": {

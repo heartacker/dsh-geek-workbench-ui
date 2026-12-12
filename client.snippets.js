@@ -25,6 +25,63 @@
     const h = React.createElement
 
     const SNIP_KEY = 'dsh-ctb-snippets'
+    /* ---- 跨端同步（宿主半同源路由）----
+       localStorage 仍是本地即时层（离线可用、写不打断）；启动拉服务端
+       合并（并集去重，两端各有新增全保留），任何保存 = 本地写 + 防抖
+       推送。桌面 127.0.0.1:<port> 与手机 10.x.x.x:<port> 的 localStorage
+       互不相通，但两者 fetch('/titlebar-tools/snippets') 落到同一个宿主
+       路由（手机经 geekui 转发器代理，Host 已规范化）——库从此跟宿主走。
+       fetch 失败（老宿主 / 未认证 / 离线）静默退回本地模式。 */
+    const SNIP_SYNC_URL = '/titlebar-tools/snippets'
+    /** 并集合并（纯函数）：key = title+'\u0000'+text；先 a 后 b 补差集，
+        各自内部保序。edited 同名片段会两版并存——冲突交给用户删一份。 */
+    const snMergeSnippets = (a, b) => {
+      const seen = new Set()
+      const out = []
+      for (const s of [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])]) {
+        if (s === null || typeof s !== 'object') continue
+        if (typeof s.title !== 'string' || typeof s.text !== 'string') continue
+        if (s.title === '' || s.text === '') continue
+        const key = s.title + '\u0000' + s.text
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push({ title: s.title, text: s.text, category: snCategoryOf(s) })
+      }
+      return out
+    }
+    let snPushTimer = null
+    const snPushRemote = (list) => {
+      if (snPushTimer !== null) clearTimeout(snPushTimer)
+      snPushTimer = setTimeout(() => {
+        snPushTimer = null
+        try {
+          void fetch(SNIP_SYNC_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ snippets: list }),
+          }).catch(() => { /* 离线 / 老宿主：本地已存，静默 */ })
+        } catch { /* 忽略 */ }
+      }, 600)
+    }
+    const snPullRemote = async () => {
+      try {
+        const res = await fetch(SNIP_SYNC_URL, { cache: 'no-store' })
+        if (!res.ok) return
+        const data = await res.json()
+        if (!Array.isArray(data?.snippets)) return
+        const remote = data.snippets
+        const local = loadSnippets()
+        if (remote.length === 0) {
+          /* 服务端无库（首次）：把本地现状（含默认播种）推上去建库。 */
+          if (local.length > 0) snPushRemote(local)
+          return
+        }
+        const merged = snMergeSnippets(local, remote)
+        const same = merged.length === local.length && merged.length === remote.length
+        if (same) return
+        try { localStorage.setItem(SNIP_KEY, JSON.stringify(merged)) } catch { /* 忽略 */ }
+      } catch { /* 忽略 */ }
+    }
     /* 片段库全量样式（trigger / 速选浮层 / 管理模态 / 窄屏紧凑）：
        主样式表只在桌面模式注入——触屏 / 窄屏下 client.js 模式判定提前返回，
        浮层若依赖主表就是裸 div（白底输入框、列表平铺、深色主题失效）。
@@ -77,11 +134,15 @@
 .dsh-ctb-snip-search::placeholder { color: var(--dsw-alias-label-tertiary); }
 .dsh-ctb-snip-list { flex: 0 1 auto; max-height: 38vh; overflow-y: auto; padding: 0 2px; }
 .dsh-ctb-snip-row {
-  display: flex; align-items: baseline; gap: 8px; width: 100%; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box;
   padding: 7px 9px; border-radius: 7px; cursor: pointer;
   transition: background 100ms ease;
 }
 .dsh-ctb-snip-row:hover, .dsh-ctb-snip-row.hi { background: var(--dsw-alias-interactive-bg-hover); }
+/* 标题 + 预览的行主区：桌面同行（标题 | 预览），手机折叠两行（见窄屏块）。 */
+.dsh-ctb-snip-rowmain {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px;
+}
 .dsh-ctb-snip-title {
   flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary);
@@ -90,6 +151,16 @@
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 12px; color: var(--dsw-alias-label-tertiary);
 }
+/* 行尾直发：占位小、默认隐性，悬停 / 触点显色——绝不抢行点击（插入）。 */
+.dsh-ctb-snip-send {
+  flex: 0 0 auto; width: 26px; height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px; padding: 0;
+  background: transparent; color: var(--dsw-alias-label-tertiary);
+  cursor: pointer; transition: color 120ms ease, background 120ms ease;
+}
+.dsh-ctb-snip-send:hover { color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.dsh-ctb-snip-send svg { display: block; }
 .dsh-ctb-snip-empty { padding: 16px 8px; font-size: 12px; color: var(--dsw-alias-label-tertiary); text-align: center; }
 .dsh-ctb-snip-foot {
   display: flex; align-items: center; gap: 6px;
@@ -157,16 +228,20 @@
 .dsh-ctb-snip-catfield { flex: 0 0 92px; }
 
 /* ---- 手机 / 窄屏紧凑形态（≤480px）----
-   行只留标题（内容预览让位——点行即插入，预览在斜杠菜单 / 模态里还有），
-   底栏键盘提示隐藏（触屏无键盘），触点与字号加大，浮层占满屏宽减边距。 */
+   行改两行主区（标题 + 内容预览各一行，直发前看得到内容），底栏键盘
+   提示隐藏（触屏无键盘），触点与字号加大（直发钮 34px 触标），浮层
+   占满屏宽减边距、限高防没顶。 */
 @media (max-width: 480px) {
-  .dsh-ctb-snip-pop { width: calc(100vw - 16px); }
-  .dsh-ctb-snip-text { display: none; }
+  .dsh-ctb-snip-pop { width: calc(100vw - 16px); max-height: min(76vh, 620px); }
+  .dsh-ctb-snip-list { max-height: 52vh; }
   .dsh-ctb-snip-foot span { display: none; }
-  .dsh-ctb-snip-row { padding: 10px 11px; }
+  .dsh-ctb-snip-row { padding: 9px 11px; gap: 10px; }
+  .dsh-ctb-snip-rowmain { flex-direction: column; align-items: stretch; gap: 2px; }
   .dsh-ctb-snip-title { max-width: 100%; font-size: 13.5px; }
+  .dsh-ctb-snip-text { display: block; font-size: 11.5px; }
   .dsh-ctb-snip-foot button { padding: 7px 12px; font-size: 12px; }
   .dsh-ctb-snip-cat { height: 26px; padding: 0 12px; font-size: 12px; }
+  .dsh-ctb-snip-send { width: 34px; height: 34px; border-radius: 9px; }
 }
 `
 
@@ -187,6 +262,9 @@
     /* client.js 的 matchQuery（拼音首字母模糊匹配）运行期注入；
        未注入时回退大小写不敏感子串。 */
     let snMatcher = null
+    /* init 注入的插件 ctx：直发用的 sessions 服务从这里来
+       （client.js inject 已声明 sessions——cordis 铁律，未声明访问即抛）。 */
+    let snCtx = null
     /* client.js 宿主回调：closeModal 关旧模态、adoptModal 把新模态
        登记进 modalBackdrop 供全局 closeModal / Esc 收口、closeOthers
        关兄弟浮层（菜单 / 监控 / 连接中心等）。
@@ -229,6 +307,7 @@
     }
     const saveSnippets = (list) => {
       try { localStorage.setItem(SNIP_KEY, JSON.stringify(list)) } catch { /* 忽略 */ }
+      snPushRemote(list)
     }
     const snFeatOn = () => (snSettings === null ? true : snSettings.isEnabled('snippets'))
     /* 官方输入区是 Lexical contenteditable（[data-lexical-editor]），
@@ -246,6 +325,53 @@
       snClosePopover()
       if (typeof window.__dshCtbInsertText === 'function') window.__dshCtbInsertText(text)
       focusComposer()
+    }
+
+    /* ---- 片段直接发送（不进输入框，v1.26.0）----
+       「有时候片段就是整条消息，发完就完事」：行尾 ▶ 一点即以当前会话
+       官方通路发出——与自动继续同款（ctx.sessions.scope(sid).get(
+       'conversation').send，mode=queue，失败落 promptError），排队 /
+       空闲都安全，绝不碰输入框草稿。无当前会话（Hero 首页）退回插入
+       输入框并说明。 */
+    const SNIP_SEND_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M14 2 7.3 8.7M14 2 9.8 14l-2.5-5.3L2 6.2 14 2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg>'
+    const snToast = (msg) => {
+      const el = document.createElement('div')
+      el.className = 'dsh-ctb-toast'
+      el.textContent = msg
+      document.body.appendChild(el)
+      setTimeout(() => { el.remove() }, 2600)
+    }
+    const snCurrentSid = () => {
+      try {
+        const list = snCtx?.sessions?.list?.getSnapshot?.()
+        if (list === undefined || list === null) return undefined
+        let cur
+        for (const id of list.ids) {
+          if ((list.byId[id]?.retainedBy?.mainView ?? 0) > 0) { cur = id; break }
+        }
+        if (cur !== undefined && list.byId[cur]?.origin === 'subagent') cur = list.byId[cur].parentId ?? cur
+        return cur
+      } catch { return undefined }
+    }
+    const sendSnippet = (text, title) => {
+      const sid = snCurrentSid()
+      if (sid === undefined) {
+        insertSnippet(text)
+        snToast('当前没有打开的会话——已填入输入框')
+        return
+      }
+      try {
+        const actx = snCtx.sessions.scope(sid)
+        const conversation = actx === undefined ? undefined : actx.get('conversation')
+        if (conversation === undefined || conversation === null || typeof conversation.send !== 'function') {
+          snToast('发送失败：conversation 服务不可用')
+          return
+        }
+        void Promise.resolve(conversation.send(text)).then(
+          () => { snClosePopover(); snToast('已发送「' + title + '」') },
+          (error) => { snToast('发送失败：' + String(error?.message ?? error)) },
+        )
+      } catch (error) { snToast('发送失败：' + String(error?.message ?? error)) }
     }
 
     /* ---- 锚定速选浮层（搜索 + 列表 + Enter 插入 + 内联新建）----
@@ -310,13 +436,24 @@
         filtered.forEach((s, idx) => {
           const row = document.createElement('div')
           row.className = 'dsh-ctb-snip-row' + (idx === hi ? ' hi' : '')
+          const main = document.createElement('span')
+          main.className = 'dsh-ctb-snip-rowmain'
           const title = document.createElement('span')
           title.className = 'dsh-ctb-snip-title'
           title.textContent = s.title
           const text = document.createElement('span')
           text.className = 'dsh-ctb-snip-text'
           text.textContent = s.text
-          row.append(title, text)
+          main.append(title, text)
+          /* 行尾直发：一点即作为消息发出（当前会话），不碰输入框。 */
+          const send = document.createElement('button')
+          send.type = 'button'
+          send.className = 'dsh-ctb-snip-send'
+          send.title = '直接发送（当前会话）——不进输入框'
+          send.setAttribute('aria-label', '直接发送「' + s.title + '」')
+          send.innerHTML = SNIP_SEND_SVG
+          send.addEventListener('click', (e) => { e.stopPropagation(); sendSnippet(s.text, s.title) })
+          row.append(main, send)
           row.addEventListener('mouseenter', () => { if (hi !== idx) { hi = idx; renderList() } })
           row.addEventListener('click', () => insertSnippet(s.text))
           listEl.appendChild(row)
@@ -693,7 +830,12 @@
 
     return {
       init(ctx, settings) {
+        snCtx = ctx ?? null
         snSettings = settings ?? null
+        /* 跨端同步：启动即拉服务端合并（功能开着才拉——关 = 端侧离线库；
+           异步不阻塞 UI，晚到的合并结果在下次打开浮层 / 模态时生效——
+           两处都现读 localStorage）。 */
+        if (snFeatOn()) void snPullRemote()
         /* 槽位登记随插件 fiber 生命周期自动卸载；浮层是 body 级单例，
            fiber 卸载（关功能 / HMR）时兜底收掉。 */
         ctx.effect(() => snClosePopover, 'snippets: popover cleanup')
@@ -735,6 +877,8 @@
       bindHost(api) { snHost = api ?? null },
       openModal: snOpenModal,
       closePopover: snClosePopover,
+      /* 纯函数导出（测试用）：并集合并契约。 */
+      merge: snMergeSnippets,
     }
   }
 })

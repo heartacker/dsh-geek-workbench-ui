@@ -49,6 +49,23 @@ import { apply as applyServerSwitcher } from './serverswitch.js'
 
 export const inject = ['webServer', 'connection', 'webApp']
 
+/** 白名单化片段数组（片段库同步路由用，纯函数供测试）：畸形项丢弃、
+    字段截断封顶、上限 500 条——服务端只做事实存储，宁缺毋滥。 */
+export const sanitizeSnippets = (value) => {
+  if (!Array.isArray(value)) return null
+  const out = []
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') continue
+    const title = typeof item.title === 'string' ? item.title.trim().slice(0, 120) : ''
+    const text = typeof item.text === 'string' ? item.text.slice(0, 20000) : ''
+    if (title === '' || text.trim() === '') continue
+    const rawCat = typeof item.category === 'string' ? item.category.trim().slice(0, 40) : ''
+    out.push({ title, text, category: rawCat === '' ? '默认' : rawCat })
+    if (out.length >= 500) break
+  }
+  return out
+}
+
 /* ==================== ctbTurnEnd 会话投影（自动继续的后台信号源）====================
    宿主侧折叠 turn/start|turn/end 事件，输出「最后一轮是否停在输出 token 截断」
    的 4 字段极小状态，经 session-projection seam 自动下发到**所有挂载会话**
@@ -635,6 +652,58 @@ export function apply(ctx) {
       res.end(PWA_ICON_SVG)
     },
   }), 'titlebar-tools: GET /titlebar-tools/icon.svg')
+
+  /* 路由 5  GET/POST /titlebar-tools/snippets —— 片段库跨端同步。
+     片段原存端侧 localStorage（origin 分区：桌面 127.0.0.1:<port> 与手机
+     10.x.x.x:<port> 互不相通，宿主端口重启即变——「同一个服务」的库却
+     各端各份）。这里给宿主 web 服务器挂同源路由：桌面直连、手机经转发器
+     代理，同一份 JSON 落 ~/.dsh/titlebar-tools-snippets.json（与 mobileKey
+     同目录、同 0o600）。GET 回 { snippets: [...] | null }；POST 收
+     { snippets: [...] } 白名单化后整库落盘（客户端负责合并，服务端只做
+     事实存储）。 */
+  const SNIPPETS_FILE = join(homedir(), '.dsh', 'titlebar-tools-snippets.json')
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/snippets',
+    handler: (req, res) => {
+      const rejection = ctx.connection.requestRejection(req)
+      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+      const sendJson = (status, payload) => {
+        res.statusCode = status
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(payload))
+      }
+      if (req.method === 'GET') {
+        let snippets = null
+        try { snippets = sanitizeSnippets(JSON.parse(readFileSync(SNIPPETS_FILE, 'utf8'))?.snippets) } catch { /* 无库 / 损坏 = null */ }
+        sendJson(200, { snippets })
+        return
+      }
+      if (req.method === 'POST') {
+        let body = ''
+        let oversized = false
+        req.on('data', (chunk) => {
+          body += chunk
+          if (body.length > 1024 * 1024) { oversized = true; req.destroy() }
+        })
+        req.on('end', () => {
+          if (oversized) { res.statusCode = 413; res.end(); return }
+          let snippets
+          try { snippets = sanitizeSnippets(JSON.parse(body)?.snippets) } catch { snippets = null }
+          if (snippets === null) { sendJson(400, { error: 'bad payload' }); return }
+          try {
+            mkdirSync(dirname(SNIPPETS_FILE), { recursive: true })
+            writeFileSync(SNIPPETS_FILE, JSON.stringify({ snippets }, null, 2), { encoding: 'utf8', mode: 0o600 })
+            sendJson(200, { ok: true, count: snippets.length })
+          } catch { sendJson(500, { error: 'write failed' }) }
+        })
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    },
+  }), 'titlebar-tools: GET|POST /titlebar-tools/snippets')
 
   /* 服务器切换（换心不换皮）：清单 / 预检 / 解析 / 导出路由。 */
   applyServerSwitcher(ctx)
