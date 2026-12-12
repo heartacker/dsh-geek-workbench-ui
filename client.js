@@ -767,7 +767,6 @@
             '</div>',
             '<div class="cpane cshare"></div>',
             '<div class="cpane cserver"></div>',
-            '<div class="cdiag" hidden></div>',
           ].join('')
           connectPanel.querySelector('.x').title = '关闭'
 
@@ -864,7 +863,7 @@
             for (const btn of shareModes.querySelectorAll('button')) btn.classList.toggle('active', btn.dataset.mode === mode)
             renderShare()
           }
-          for (const [mode, text] of [['stable', '⭐ 稳定收藏'], ['temp', '⏱ 临时 token']]) {
+          for (const [mode, text] of [['temp', '⏱ 临时 token'], ['stable', '⭐ 稳定收藏']]) {
             const btn = document.createElement('button')
             btn.type = 'button'
             btn.dataset.mode = mode
@@ -963,7 +962,6 @@
           const openConnect = () => {
             closeMenu(); closeMonitor(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             connectPanel.querySelector('.cserver').hidden = !connectServerReady()
-            void modulesDiag.activate()
             connectPanel.hidden = false
             void showShare()
             if (connectServerReady()) void serverSwitch.activate()
@@ -972,7 +970,6 @@
             shareReqSeq++
             connectPanel.hidden = true
             serverSwitch.close()
-            modulesDiag.close()
           }
           connectButton.addEventListener('click', () => { closeMenu(); if (connectPanel.hidden) openConnect(); else closeConnect() })
           connectPanel.querySelector('.x').addEventListener('click', closeConnect)
@@ -986,13 +983,6 @@
             /* 模块请求整体关闭（切走远程 / 「本机」行返回）：只藏服务器
                分区的话，二维码分区会浮在远程内嵌层上点不掉。 */
             onHide: () => { closeConnect() },
-          })
-          /* 模块诊断入驻第三分区：面板挂 .cdiag，功能开关只藏本分区；
-             手机（无控件条，本 effect 提前返回）不经这里——长按输入
-             药丸 / #dsh-ctb-diag 开独立模态。 */
-          modulesDiag.embed({
-            mount: connectPanel.querySelector('.cdiag'),
-            onShow: () => { openConnect() },
           })
 
           /* ---- 会话 Tab 条：官方菜单右侧，切换运行中/跑完未看的会话 ----
@@ -2579,11 +2569,13 @@
             '  <button type="button" data-tab="prefs">偏好</button>',
             '  <button type="button" data-tab="feats">功能开关</button>',
             '  <button type="button" data-tab="strip">标题栏控件</button>',
+            '  <button type="button" data-tab="diag">诊断</button>',
             '</div>',
             '<div class="sbody">',
             '  <div class="slist prefs" data-tab="prefs"></div>',
             '  <div class="slist feats" data-tab="feats"></div>',
             '  <div class="slist strip" data-tab="strip"></div>',
+            '  <div class="slist diag" data-tab="diag"></div>',
             '</div>',
             '<div class="sfoot">',
             '  <span class="hint">即时生效 · 命令面板兜底</span>',
@@ -2895,6 +2887,7 @@
               renderPrefRows()
               renderSettingsRows()
               renderFeatureRows()
+              void modulesDiag.activate() /* 诊断页签数据即时刷新 */
               const rect = settingsButton.getBoundingClientRect()
               const width = settingsPanel.getBoundingClientRect().width
               if (rect.width === 0) {
@@ -2908,6 +2901,18 @@
             }
           }
           settingsButton.addEventListener('click', toggleSettings)
+          /* 模块诊断入驻设置中心第四页签（诊断）：诊断是「健康/设置」语义，
+             与连接中心（rdplike：手机访问 / 换心）不同族，不再放那里。
+             外部 open()（长按药丸 / #dsh-ctb-diag）= 打开设置中心并跳诊断页。 */
+          modulesDiag.embed({
+            mount: settingsPanel.querySelector('.slist.diag'),
+            onShow: () => {
+              if (settingsPanel.hidden) toggleSettings()
+              settingsTab = 'diag'
+              applySettingsTab()
+              void modulesDiag.activate()
+            },
+          })
           applyStripLayout()
 
           /* ---- 功能开关中央应用器：settings 订阅广播 → DOM 显隐 / 菜单重建 /

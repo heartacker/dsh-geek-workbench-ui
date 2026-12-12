@@ -1,7 +1,7 @@
 ;window.__ModuleLoader__.load({
   id: 'dsh-geek-workbench-ui/client.modulesdiag.js',
   factory() {
-    /* ============ 客户端模块诊断（连接中心第三分区 / 手机独立模态）============
+    /* ============ 客户端模块诊断（设置中心「诊断」页签 / 手机独立模态）============
        背景：客户端引导对每个模块逐条容错（dsh-client-modules 的
        ClientEntries.reconcile：单条 import / 激活失败只记入 failures，其余
        功能照常），于是「缺哪个模块哪个功能坏」，页面上却没有任何提示。
@@ -16,9 +16,10 @@
          · entries.state —— { syncing, failures: [{ id, message }] }
          · entries.retry() —— 按最新清单对失败项重试装载
          · importError(id) —— 引导期（reconcile 之外）的最后一次装载失败
-       - 入口：桌面嵌入连接中心第三分区（client.js embed）；手机长按输入
-         药丸（mobileShell 递出的 window.__dshMobilePill，长按抑制一次
-         click）或 URL #dsh-ctb-diag 开独立模态。
+       - 入口：桌面嵌入设置中心「诊断」页签（client.js embed，功能开关
+         只藏页签内容）；手机长按输入药丸（mobileShell 递出的
+         window.__dshMobilePill，长按抑制一次 click）、会话头 ⚙ 设置
+         抽屉的「诊断」行，或 URL #dsh-ctb-diag 开独立模态。
        - 纯函数 summarize / diagnosticText 导出供测试直接导入
          （test/modulesdiag.mjs，无 DOM 依赖）。 */
 
@@ -260,7 +261,7 @@
       document.addEventListener('keydown', onDocKeyDown)
     }
 
-    /** 关独立模态：嵌入形态把面板放回连接中心分区，未嵌入则拆掉下次重建。 */
+    /** 关独立模态：嵌入形态把面板放回宿主页签，未嵌入则拆掉下次重建。 */
     const close = () => {
       if (backdrop === null) return
       document.removeEventListener('keydown', onDocKeyDown)
@@ -272,7 +273,7 @@
       else { panel?.remove(); panel = null }
     }
 
-    /* 外部入口：桌面（已嵌入）经 onShow 让宿主打开整个连接中心；
+    /* 外部入口：桌面（已嵌入）经 onShow 让宿主打开设置中心并跳诊断页；
        手机 / 未嵌入环境直接开独立模态。 */
     const open = () => {
       if (embedded && typeof onShow === 'function') { onShow(); return }
@@ -327,8 +328,8 @@
       if (pressTimer !== null) { clearTimeout(pressTimer); pressTimer = null }
     }
 
-    /* ---- 开关联动：只控制连接中心分区显隐；药丸长按 / hash 入口不受控
-       （诊断入口不该被功能开关锁死）。 ---- */
+    /* ---- 开关联动：只控制设置中心诊断页签内容的显隐；药丸长按 / hash
+       入口不受控（诊断入口不该被功能开关锁死）。 ---- */
     const syncEnabled = () => {
       if (mountEl === null) return
       mountEl.hidden = !(Settings?.isEnabled('module-diag') ?? true)
@@ -372,10 +373,11 @@
       }, 'module-diagnostics: entries watch + panel')
     }
 
-    /** 嵌入连接中心：分区容器由宿主提供；此后外部 open()（药丸长按 / hash）
-        一律经 onShow 请求宿主打开整个连接中心。若独立模态已开着（如带
-        #dsh-ctb-diag 直开、桌面控件条后到），收掉模态并经 onShow 把打开
-        请求转交给宿主——否则面板会挪进一个还藏着的连接中心里。 */
+    /** 嵌入宿主容器（设置中心「诊断」页签）：分区容器由宿主提供；此后
+        外部 open()（药丸长按 / hash / 设置抽屉）一律经 onShow 请求宿主
+        打开设置中心并跳到诊断页。若独立模态已开着（如带 #dsh-ctb-diag
+        直开、桌面控件条后到），收掉模态并经 onShow 把打开请求转交给
+        宿主——否则面板会挪进一个还藏着的面板里。 */
     const embed = (opts) => {
       const wasStandalone = backdrop !== null
       if (wasStandalone) close()

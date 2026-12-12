@@ -230,9 +230,8 @@
       /* 服务器分区：隔线 + 模块面板嵌入（.dsh-ss-embed 静态化）。 */
       '.dsh-ctb-connect .cserver { border-top: 0.5px solid var(--dsw-alias-border-l3); margin-top: 2px; padding: 10px 4px 4px; }',
       '.dsh-ctb-connect .cserver[hidden] { display: none }',
-      /* ---- 客户端模块诊断：连接中心第三分区 / 手机独立模态同面板 ---- */
-      '.dsh-ctb-connect .cdiag { border-top: 0.5px solid var(--dsw-alias-border-l3); margin-top: 2px; padding: 10px 4px 4px; }',
-      '.dsh-ctb-connect .cdiag[hidden] { display: none }',
+      /* ---- 客户端模块诊断：设置中心「诊断」页签 / 手机独立模态同面板 ---- */
+      '.dsh-ctb-settings .slist.diag { padding: 8px 4px 4px; }',
       '.dsh-ctb-diag { padding: 0 8px 4px; font-family: var(--dsw-font-family); -webkit-app-region: no-drag; }',
       /* 独立模态形态（手机长按药丸 / #dsh-ctb-diag）：居中卡片 + 透明背板。 */
       '.dsh-ctb-diag[data-standalone] {',
