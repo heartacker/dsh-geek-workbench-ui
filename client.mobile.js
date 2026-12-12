@@ -17,7 +17,9 @@
          --dsh-composer-height 临时压到 44px，回底按钮跟着让位药丸，恢复时按
          座位实测高度回写（与 ConversationContent 的观察器同源）；
        - 换挡后 280ms 抑制滚动增量：padding 收放引发的 scrollTop 钳制不回灌方向判定；
-       - 自动补充 viewport meta interactive-widget=resizes-content + visualViewport 兜底。 */
+       - 自动补充 viewport meta interactive-widget=resizes-content + visualViewport 兜底；
+       - 会话头 ⚙（设置中心入口）由 client.mobilesettings.js 经官方
+         conversation.session.header.utilities 席位注册，本模块不再自挂。 */
     const MOBILE_CSS = [
       '@media (pointer: coarse) and (max-width: 768px) {',
       '  [data-dsh-mobile-hdr] {',
@@ -121,6 +123,9 @@
         pill.setAttribute('aria-label', '展开输入框')
         pill.innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.8 2.2a1.4 1.4 0 0 1 2 2L5.6 12.4l-2.8.8.8-2.8 8.2-8.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span>输入消息…</span>'
         document.body.appendChild(pill)
+        /* 药丸句柄：客户端模块诊断的长按入口（client.modulesdiag 消费，
+           长按后在本按钮上标 data-suppress-click，下方 click 处理器跳过一次）。 */
+        window.__dshMobilePill = pill
 
         /* 输入卡收起期间临时占用 --dsh-composer-height（回底按钮等浮动件让位药丸），
            恢复时按座位实测高度回写，与 ConversationContent 的座位观察器同源。 */
@@ -153,6 +158,8 @@
         root.dataset.dshMobileShell = 'compose'
 
         pill.addEventListener('click', () => {
+          /* 模块诊断长按松手会补发 click：suppress 一次，不弹输入框。 */
+          if (pill.dataset.suppressClick === '1') { delete pill.dataset.suppressClick; return }
           setShell('compose')
           const editor = document.querySelector('[data-lexical-editor]')
           if (editor !== null) editor.focus()
@@ -324,6 +331,7 @@
           window.visualViewport?.removeEventListener('scroll', syncKbInset)
           unbind()
           pill.remove()
+          delete window.__dshMobilePill
           styleEl.remove()
           delete root.dataset.dshMobileShell
           root.style.removeProperty('--dsh-mobile-kb-inset')

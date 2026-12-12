@@ -36,12 +36,25 @@
     /* 模块装配：样式、聊天宽度与快速切换器拆为官方 chunk（client.styles.js / client.chatwidth.js / client.quickswitch.js），
        经 require.async 装载（文件名受 CLIENT_CHUNK 约束：扁平、包根、client.*.js）。 */
     return {
-      inject: ['theme', 'layout', 'uiWorkspace', 'sessions', 'uiSession', 'sidebarRight', 'slots', 'locale'],
+      /* modules = 客户端模块系统（dsh-client-modules 提供）：模块诊断读
+         entries 失败列表与重试入口（cordis 服务属性铁律——必须声明）。 */
+      inject: ['theme', 'layout', 'uiWorkspace', 'sessions', 'uiSession', 'sidebarRight', 'slots', 'locale', 'modules'],
       async apply(ctx) {
         /* 设置模块最先装载：所有功能开关的单一事实源（注册表 + 持久化 +
            订阅广播），client.js 与各 chunk 按 isEnabled 守卫 / 联动。 */
         const settings = await require.async('./client.settings.js')
         const { CSS } = await require.async('./client.styles.js')
+        /* 全端样式注入：手机端同样依赖这批类名（诊断模态 / toast 等）。
+           不能住进桌面控件条的 effect——手机上它提前返回，CSS 缺失的
+           表现是面板裸奔在页面文档流底部（2026-12-12 手机截图实证）。 */
+        ctx.effect(() => {
+          for (const ghost of document.querySelectorAll('style[data-plugin="dsh-geek-workbench-ui"]')) ghost.remove()
+          const styleEl = document.createElement('style')
+          styleEl.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
+          styleEl.textContent = CSS
+          document.head.appendChild(styleEl)
+          return () => { styleEl.remove() }
+        }, 'titlebar-tools: global styles')
         const chatWidth = await require.async('./client.chatwidth.js')
         const quickSwitch = await require.async('./client.quickswitch.js')
         const mobileShell = await require.async('./client.mobile.js')
@@ -65,6 +78,13 @@
         quickSwitch.init(ctx, PY, settings)
         /* 移动端沉浸只在启动期判定（instant: false）：关 = 完全不挂载。 */
         if (settings.isEnabled('mobile')) mobileShell.init(ctx)
+        /* 手机设置单：会话头 ⚙ 呼出的底部抽屉（主题 / 功能开关 / 模块诊断）。
+           手机端控件条不挂载，桌面 ⚙ 设置中心不可达——这张单是手机唯一的
+           设置入口。开着时与沉浸模块互不影响，关了只是头部不出现 ⚙。 */
+        if (settings.isEnabled('mobile')) {
+          const mobileSettings = await require.async('./client.mobilesettings.js')
+          mobileSettings.init(ctx, settings)
+        }
         /* 边缘滑动手势（mobile-swipe）：与沉浸模块独立，逐次触控即时启停。 */
         gestures.init(ctx, settings)
         /* 输出截断自动继续（auto-continue）：监控官方 max-tokens 通知行，
@@ -78,6 +98,12 @@
            （dom-ready 仅在租约引导页装载一次，防无限重载），
            浏览器 / PWA 维持 location.assign 整页导航。 */
         serverSwitch.init(ctx, settings, prefs)
+        /* 客户端模块诊断：数据面 = ctx.modules（entry 失败列表 + 重试装载）。
+           客户端引导对单个模块失败逐条容错（其余功能照常、页面无提示），
+           这里把失败摆到明面——典型如手机端文件预览「文件资源服务不可用」。
+           桌面入驻连接中心第三分区；手机长按输入药丸 / #dsh-ctb-diag 打开。 */
+        const modulesDiag = await require.async('./client.modulesdiag.js')
+        modulesDiag.init(ctx, settings)
         ctx.effect(() => {
           const root = document.documentElement
           /* ── 运行模式判定 ──
@@ -140,12 +166,9 @@
           for (const ghost of document.querySelectorAll(
             '.dsh-ctb-bar, .dsh-ctb-tabs, .dsh-ctb-menu, .dsh-ctb-wsmenu, .dsh-ctb-share, '
             + '.dsh-ctb-connect, .dsh-ctb-settings, .dsh-ctb-tabmenu, .dsh-ctb-monitor, .dsh-ctb-outline-rail, '
-            + '.dsh-ctb-outline-panel, .dsh-ss-panel, style[data-plugin="dsh-geek-workbench-ui"]',
+            + '.dsh-ctb-outline-panel, .dsh-ss-panel',
           )) ghost.remove()
-          const element = document.createElement('style')
-          element.setAttribute('data-plugin', 'dsh-geek-workbench-ui')
-          element.textContent = CSS
-          document.head.appendChild(element)
+          /* 样式注入已上移为全端 effect（titlebar-tools: global styles）。 */
 
           /* PWA 接入：页面没有 manifest 时补一个（宿主半提供
              /titlebar-tools/manifest.webmanifest）。浏览器「安装应用 / 创建
@@ -744,6 +767,7 @@
             '</div>',
             '<div class="cpane cshare"></div>',
             '<div class="cpane cserver"></div>',
+            '<div class="cdiag" hidden></div>',
           ].join('')
           connectPanel.querySelector('.x').title = '关闭'
 
@@ -939,6 +963,7 @@
           const openConnect = () => {
             closeMenu(); closeMonitor(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             connectPanel.querySelector('.cserver').hidden = !connectServerReady()
+            void modulesDiag.activate()
             connectPanel.hidden = false
             void showShare()
             if (connectServerReady()) void serverSwitch.activate()
@@ -947,6 +972,7 @@
             shareReqSeq++
             connectPanel.hidden = true
             serverSwitch.close()
+            modulesDiag.close()
           }
           connectButton.addEventListener('click', () => { closeMenu(); if (connectPanel.hidden) openConnect(); else closeConnect() })
           connectPanel.querySelector('.x').addEventListener('click', closeConnect)
@@ -960,6 +986,13 @@
             /* 模块请求整体关闭（切走远程 / 「本机」行返回）：只藏服务器
                分区的话，二维码分区会浮在远程内嵌层上点不掉。 */
             onHide: () => { closeConnect() },
+          })
+          /* 模块诊断入驻第三分区：面板挂 .cdiag，功能开关只藏本分区；
+             手机（无控件条，本 effect 提前返回）不经这里——长按输入
+             药丸 / #dsh-ctb-diag 开独立模态。 */
+          modulesDiag.embed({
+            mount: connectPanel.querySelector('.cdiag'),
+            onShow: () => { openConnect() },
           })
 
           /* ---- 会话 Tab 条：官方菜单右侧，切换运行中/跑完未看的会话 ----
