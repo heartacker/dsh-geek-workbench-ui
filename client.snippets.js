@@ -401,6 +401,14 @@
       listEl.className = 'dsh-ctb-snip-list'
       let hi = 0
       let filtered = snippets
+      /* 悬停高亮 = 现有行切类，绝不重建列表：DOM 替换后 Chromium 会对
+         光标下的新节点重发 mouseenter（指针不动也触发），重建 → 再触发 →
+         再重建无限循环；人手点击的按下/抬起之间列表已换代多轮，click
+         落到公共祖先上被吞——「× 删不掉片段」即此因（管理模态同款）。 */
+      const paintHi = () => {
+        const rows = listEl.children
+        for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('hi', i === hi)
+      }
       /* ---- 分类筛选 chips（浮层顶栏：「全部」+ 已有分类，默认在前）---- */
       /* 分类筛选记忆：重开浮层保持上次选择（snLastCat 记内存）。 */
       let activeCat = snLastCat
@@ -454,7 +462,7 @@
           send.innerHTML = SNIP_SEND_SVG
           send.addEventListener('click', (e) => { e.stopPropagation(); sendSnippet(s.text, s.title) })
           row.append(main, send)
-          row.addEventListener('mouseenter', () => { if (hi !== idx) { hi = idx; renderList() } })
+          row.addEventListener('mouseenter', () => { if (hi !== idx) { hi = idx; paintHi() } })
           row.addEventListener('click', () => insertSnippet(s.text))
           listEl.appendChild(row)
         })
@@ -677,6 +685,14 @@
       listEl.className = 'dsh-ctb-qs-list'
       let hi = 0
       let filtered = snippets
+      /* 悬停高亮 = 现有行切类（paintHi），绝不重建列表——无守卫的
+         mouseenter+renderList 在 Chromium 下形成「重建→原地重发
+         mouseenter→再重建」循环，点击落在换代节点上被吞：这就是
+         「点 × 无法删除片段」的根因（1.26.1 修复）。 */
+      const paintHi = () => {
+        const rows = listEl.children
+        for (let i = 0; i < rows.length; i++) rows[i].classList.toggle('hi', i === hi)
+      }
       const insertFromModal = (text) => {
         /* 先关模态再插入：预览版回归——模态 backdrop 会盖住刚插入正文
            的输入框（原 client.js 实现即先 closeModal 再插入）。 */
@@ -716,7 +732,7 @@
           })
           if (badge !== null) row.append(name, badge, del)
           else row.append(name, del)
-          row.addEventListener('mouseenter', () => { hi = idx; renderList() })
+          row.addEventListener('mouseenter', () => { if (hi !== idx) { hi = idx; paintHi() } })
           row.addEventListener('click', () => insertFromModal(s.text))
           listEl.appendChild(row)
         })
