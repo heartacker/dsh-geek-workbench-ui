@@ -6,12 +6,14 @@
  *     其他值原样透传（不洗白 DNS rebinding）；
  *   - createForwarderServer：GET/POST（含大 body 流式）经转发器改写后到达
  *     上游；WebSocket 升级请求头同样被改写，升级后按原始字节转接；
- *   - resolveNetworks：注入配置对象时的三级解析策略（不触碰真实配置文件）。
+ *   - resolveNetworks：注入配置对象时的三级解析策略（不触碰真实配置文件）；
+ *   - mobileEntryRejectionHtml：稳定收藏跳板 403/429 拒绝页（固定文案、
+ *     不回显 key / IP，429 显示剩余等待时长）。
  */
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { createForwarderServer, createRateLimiter, currentIpv4s, resolveNetworks, rewriteAuthorityHeaders } from '../index.js'
+import { createForwarderServer, createRateLimiter, currentIpv4s, mobileEntryRejectionHtml, resolveNetworks, rewriteAuthorityHeaders } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -199,6 +201,29 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   limiter.recordFailure('10.0.0.3')
   assert.ok(limiter.size() <= 2, '限流器键数不得超过 maxKeys')
   console.log('ok  createRateLimiter')
+}
+
+/* ── 5. 稳定收藏跳板的拒绝页（纯函数） ──────────────────────────────── */
+{
+  const invalid = mobileEntryRejectionHtml('invalid')
+  assert.ok(invalid.startsWith('<!doctype html>'), '403 页是完整 HTML 文档')
+  assert.ok(invalid.includes('链接已失效'), '403 页标题：钥匙失效')
+  assert.ok(invalid.includes('重新扫码'), '403 页给出下一步指引')
+  assert.ok(invalid.includes('<meta name="viewport"'), '手机优先：viewport meta')
+  assert.ok(invalid.includes('charset="utf-8"'), '字符集显式声明')
+  assert.ok(!invalid.includes('key='), '拒绝页绝不回显 key')
+  assert.ok(!/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/.test(invalid), '拒绝页绝不回显 IP')
+
+  const blocked = mobileEntryRejectionHtml('blocked', 125)
+  assert.ok(blocked.startsWith('<!doctype html>'), '429 页是完整 HTML 文档')
+  assert.ok(blocked.includes('尝试太频繁'), '429 页标题：限流锁定')
+  assert.ok(blocked.includes('2 分 5 秒'), '429 页显示剩余等待时长（125 秒 → 2 分 5 秒）')
+  assert.ok(!blocked.includes('key='), '拒绝页绝不回显 key')
+
+  const zero = mobileEntryRejectionHtml('blocked', 0)
+  assert.ok(zero.includes('0 秒'), '非法 / 零时长兜底为 0 秒')
+  assert.notEqual(invalid, blocked, '两种拒绝原因页面不同')
+  console.log('ok  mobileEntryRejectionHtml')
 }
 
 console.log('全部通过')

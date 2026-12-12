@@ -33,7 +33,9 @@
  *   比较；对上即 302 到「当时」的 token 地址——location 用相对路径，手机
  *   浏览器按自己拨打的转发器地址解析，Host 栅栏 / cookie audience 与
  *   直接扫 token 码完全一致。与 manifest 同理不做 connection 认证守卫
- *   （钥匙即凭据，错钥匙 403）。
+ *   （钥匙即凭据，错钥匙 403）；403 / 429 一律回手机友好引导页
+ *   （mobileEntryRejectionHtml：固定文案、深浅色自适应、零外部资源，
+ *   绝不回显 key / IP 等请求细节）。
  *
  * 另含服务器切换（「换心不换皮」）路由组 /titlebar-tools/server-switcher*：
  *   清单 CRUD / token 解析 / 预检 / 导出，实现与说明见 serverswitch.js。
@@ -272,6 +274,57 @@ function rotateMobileKey() {
 
 function stableEntryPath(key) {
   return '/titlebar-tools/mobile-entry?key=' + encodeURIComponent(key)
+}
+
+/** 稳定收藏跳板的拒绝页（手机友好引导，纯函数供测试）。
+ *  kind: 'invalid' = 钥匙失效（403）；'blocked' = 失败限流锁定（429）。
+ *  自包含内联样式、零外部资源；跳板免认证，页面只含固定文案——绝不回显
+ *  key / IP 等任何请求细节，也不给「重试」按钮（重试 = 继续撞限流）。 */
+export function mobileEntryRejectionHtml(kind, retryAfterSec) {
+  const raw = Math.floor(Number(retryAfterSec))
+  const total = Number.isFinite(raw) && raw > 0 ? raw : 0
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  const wait = minutes > 0 ? minutes + ' 分' + (seconds > 0 ? ' ' + seconds + ' 秒' : '') : seconds + ' 秒'
+  const body = kind === 'blocked'
+    ? {
+      glyph: '⏳',
+      title: '尝试太频繁',
+      text: '短时间内用错误钥匙访问太多次，这个入口已临时锁定——这是防暴力探测的保护，稍后自动解除。',
+      hint: '请 ' + wait + '后再打开此链接。',
+    }
+    : {
+      glyph: '🔑',
+      title: '链接已失效',
+      text: '这是一条「稳定收藏」跳转链接，它的钥匙已失效——分享者可能重置了钥匙，或链接在复制时缺了一截。',
+      hint: '向分享者重新扫码 / 复制新链接即可恢复访问。',
+    }
+  return '<!doctype html>\n<html lang="zh-CN">\n<head>\n'
+    + '<meta charset="utf-8">\n'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    + '<title>手机访问 · DeepSeek Harness</title>\n'
+    + '<style>\n'
+    + ':root{color-scheme:light dark}\n'
+    + 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;'
+    + 'font:15px/1.7 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;'
+    + 'background:#f5f6fa;color:#1f2430}\n'
+    + '@media(prefers-color-scheme:dark){body{background:#16181f;color:#e7eaf2}}\n'
+    + 'main{max-width:420px;margin:24px;padding:32px 28px;border-radius:16px;background:#fff;'
+    + 'box-shadow:0 8px 32px rgba(31,36,48,.10)}\n'
+    + '@media(prefers-color-scheme:dark){main{background:#20232d;box-shadow:0 8px 32px rgba(0,0,0,.45)}}\n'
+    + '.glyph{width:52px;height:52px;border-radius:14px;display:flex;align-items:center;justify-content:center;'
+    + 'font-size:26px;background:rgba(77,107,254,.12);margin-bottom:18px}\n'
+    + 'h1{margin:0 0 10px;font-size:19px}\n'
+    + 'p{margin:0 0 8px}\n'
+    + '.hint{color:#4d6bfe;font-weight:600}\n'
+    + 'footer{margin-top:22px;padding-top:14px;border-top:1px solid rgba(31,36,48,.08);font-size:12px;opacity:.55}\n'
+    + '</style>\n</head>\n<body>\n<main>\n'
+    + '<div class="glyph">' + body.glyph + '</div>\n'
+    + '<h1>' + body.title + '</h1>\n'
+    + '<p>' + body.text + '</p>\n'
+    + '<p class="hint">' + body.hint + '</p>\n'
+    + '<footer>DeepSeek Harness · 手机访问跳板</footer>\n'
+    + '</main>\n</body>\n</html>\n'
 }
 
 /**
@@ -572,9 +625,9 @@ export function apply(ctx) {
       if (gate.blocked) {
         res.statusCode = 429
         res.setHeader('retry-after', String(gate.retryAfterSec))
-        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.setHeader('content-type', 'text/html; charset=utf-8')
         res.setHeader('cache-control', 'no-store')
-        res.end('too many attempts')
+        res.end(mobileEntryRejectionHtml('blocked', gate.retryAfterSec))
         return
       }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
@@ -582,9 +635,9 @@ export function apply(ctx) {
       if (typeof expected !== 'string' || !keyMatches(query.get('key') ?? '', expected)) {
         mobileEntryLimiter.recordFailure(clientIp)
         res.statusCode = 403
-        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.setHeader('content-type', 'text/html; charset=utf-8')
         res.setHeader('cache-control', 'no-store')
-        res.end('invalid key')
+        res.end(mobileEntryRejectionHtml('invalid'))
         return
       }
       mobileEntryLimiter.reset(clientIp)
