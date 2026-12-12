@@ -146,6 +146,12 @@ export function normalizeServerEntry(raw, existingById, used) {
 
   const entry = { id, label, url: url.origin, tokenSource: { type } }
 
+  /* 稳定收藏 key（v1.19.0 引入）：manual 条目可带 kind:'entry'——key 是对方
+     持久化的钥匙，预检 / 跳转都得先打对方 mobile-entry 跳板换「当时」的
+     进程 token，绝不能当进程 token 直接拼 ?token=。仅认 'entry' 一个值，
+     其余一律剥掉（落盘字段白名单；logfile / host 型不接受 kind）。 */
+  if (type === 'manual' && source.kind === 'entry') entry.tokenSource.kind = 'entry'
+
   if (type === 'logfile') {
     const path = typeof source.path === 'string' ? source.path.trim() : ''
     if (path === '') return undefined /* logfile 必须有路径 */
@@ -284,6 +290,23 @@ export function preflightHint(result) {
     case 'bad-url': return '地址不合法——检查 scheme 与 host:port'
     default: return '预检失败' + (result.detail !== undefined ? '（' + result.detail + '）' : '')
   }
+}
+
+/**
+ * 预检目标 URL：普通 key → /?token=…；稳定收藏 key（kind 'entry'）→ 对方
+ * 免认证跳板 /titlebar-tools/mobile-entry?key=…（302 = 钥匙有效，403 = 被
+ * 拒 / 已重置）。稳定钥匙绝不能当进程 token 打 /?token=——必得 401，正
+ * 是 v1.19.0 起「导入稳定链接 → 面板预检立马 key 失效」的根因。
+ */
+export function preflightTargetUrl(entryUrlText, token, isEntry) {
+  const url = new URL(entryUrlText)
+  if (isEntry) {
+    url.pathname = url.pathname.replace(/\/+$/, '') + '/titlebar-tools/mobile-entry'
+    url.search = 'key=' + encodeURIComponent(token)
+  } else {
+    url.search = 'token=' + encodeURIComponent(token)
+  }
+  return url.href
 }
 
 /* ───────────────────────── 路由装配 ───────────────────────── */
@@ -472,9 +495,14 @@ export function apply(ctx) {
         sendJson(res, 200, { ...result, hint: preflightHint(result) })
         return
       }
-      url.search = 'token=' + encodeURIComponent(resolved.token)
-      const result = await preflightUrl(url.href)
-      sendJson(res, 200, { ...result, hint: preflightHint(result) })
+      /* 稳定收藏 key 走对方免认证跳板（302 即有效；403 = 钥匙被拒 / 已重
+         置），普通 key 才当进程 token 打 /?token=。 */
+      const isEntry = entry.tokenSource?.kind === 'entry'
+      const result = await preflightUrl(preflightTargetUrl(url.href, resolved.token, isEntry))
+      const hint = isEntry && result.reason === 'auth'
+        ? '稳定钥匙被对方拒绝（可能已重置）——请重新复制稳定收藏链接'
+        : preflightHint(result)
+      sendJson(res, 200, { ...result, hint })
     },
   }), 'server-switcher: GET /titlebar-tools/server-switcher/preflight')
 

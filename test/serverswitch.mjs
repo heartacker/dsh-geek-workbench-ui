@@ -6,7 +6,10 @@
  *   - normalizeBaseUrl：裸 host:port 补 scheme、剥 query/hash、拒绝非
  *     http(s) 与带凭据的地址；
  *   - normalizeServerEntry：token 保留 / 清除 / 覆盖三态、logfile 必须有
- *     路径与合法正则、host 型一律拒绝（内置项只合成不落盘）、id 去重；
+ *     路径与合法正则、host 型一律拒绝（内置项只合成不落盘）、id 去重、
+ *     稳定收藏 kind:'entry' 透传（仅 manual 型、仅认该值）；
+ *   - preflightTargetUrl：普通 key → /?token=…；稳定收藏 key → 对方
+ *     mobile-entry 免认证跳板（?key=…），绝不把稳定钥匙当进程 token；
  *   - resolveStoredToken：manual 缺 key、logfile 读临时日志文件（含多
  *     token 取最后 = 实例重启后读到新 key）、文件缺失、无匹配；
  *   - preflightUrl：本地起 http 服务验证 200/303/401 分类、超时、
@@ -20,8 +23,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  apply, extractToken, normalizeBaseUrl, normalizeServerEntry, preflightUrl,
-  readServerState, resolveStoredToken, STATE_FILE, tokenPreview, writeServerState,
+  apply, extractToken, normalizeBaseUrl, normalizeServerEntry, preflightTargetUrl,
+  preflightUrl, readServerState, resolveStoredToken, STATE_FILE, tokenPreview, writeServerState,
 } from '../serverswitch.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
@@ -85,6 +88,17 @@ const close = (server) => new Promise(resolve => server.close(() => resolve()))
   assert.equal(log2, undefined, 'logfile 无效正则拒绝')
   const log3 = normalizeServerEntry({ url: 'x:1', tokenSource: { type: 'logfile', path: '~/a.log' } }, undefined, new Set())
   assert.equal(log3.tokenSource.path, '~/a.log')
+
+  /* 稳定收藏 kind：manual + 'entry' 透传；不带 / 伪造值 / 其他型一律剥掉
+     （v1.25.0 修复：此前 kind 落盘即被剥，稳定钥匙被当进程 token 打）。 */
+  const k1 = normalizeServerEntry({ url: 'h:1', token: 'k'.repeat(43), tokenSource: { type: 'manual', kind: 'entry' } }, undefined, new Set())
+  assert.equal(k1.tokenSource.kind, 'entry', 'manual + entry → kind 透传')
+  const k2 = normalizeServerEntry({ url: 'h:1', token: 'k'.repeat(43), tokenSource: { type: 'manual' } }, undefined, new Set())
+  assert.equal(k2.tokenSource.kind, undefined, '不带 kind → 不造字段')
+  const k3 = normalizeServerEntry({ url: 'h:1', token: 'k'.repeat(43), tokenSource: { type: 'manual', kind: 'bogus' } }, undefined, new Set())
+  assert.equal(k3.tokenSource.kind, undefined, '伪造 kind 值剥掉')
+  const k4 = normalizeServerEntry({ url: 'x:1', tokenSource: { type: 'logfile', path: '~/a.log', kind: 'entry' } }, undefined, new Set())
+  assert.equal(k4.tokenSource.kind, undefined, 'logfile 不带 kind')
 
   /* host 型一律拒绝（内置「本机」项只由宿主合成，不进清单）。 */
   assert.equal(normalizeServerEntry({ id: 'local', url: 'x:1', tokenSource: { type: 'host' } }, undefined, new Set()), undefined)
@@ -154,6 +168,16 @@ const close = (server) => new Promise(resolve => server.close(() => resolve()))
   } finally {
     await close(server)
   }
+}
+
+/* ── 5.5 preflightTargetUrl：稳定收藏 key 必须走跳板 ──────────────── */
+{
+  assert.equal(preflightTargetUrl('http://h:3080', 'K', false), 'http://h:3080/?token=K')
+  assert.equal(preflightTargetUrl('http://h:3080', 'K', true), 'http://h:3080/titlebar-tools/mobile-entry?key=K')
+  assert.equal(preflightTargetUrl('http://h:3080/', 'K', true), 'http://h:3080/titlebar-tools/mobile-entry?key=K', '根路径尾斜杠不叠加')
+  assert.equal(preflightTargetUrl('http://h:3080/base/', 'K', true), 'http://h:3080/base/titlebar-tools/mobile-entry?key=K', '带基路径接在路径后')
+  assert.equal(preflightTargetUrl('http://h:3080/?token=old', 'K', false), 'http://h:3080/?token=K', '覆盖旧查询')
+  console.log('ok  preflightTargetUrl')
 }
 
 /* ── 6. 清单读写往返 + 损坏回退 ───────────────────────────────────── */
@@ -278,6 +302,34 @@ try {
   assert.equal(pre.ok, true, '303 → ok（预检走真实 HTTP）')
   assert.equal(pre.status, 303)
   await close(server2)
+
+  /* 稳定收藏 key 条目端到端：PUT 落盘（kind 必须透传）→ 预检必须打对方
+     免认证跳板 /titlebar-tools/mobile-entry?key=…，绝不能把稳定钥匙当
+     进程 token 打 /?token=（v1.19.0–1.24.x「导入即 key 失效」的根因）。 */
+  const seen = []
+  const server3 = createServer((req, res) => {
+    const u = String(req.url ?? '')
+    seen.push(u)
+    res.statusCode = u.startsWith('/titlebar-tools/mobile-entry?key=') ? 302 : 401
+    res.end()
+  })
+  await listen(server3, '127.0.0.1', 0)
+  const res9 = fakeRes()
+  await routes.get('/titlebar-tools/server-switcher')(fakeReq('PUT', '/', JSON.stringify({
+    servers: [{ label: '稳定收藏机', url: 'http://127.0.0.1:' + String(server3.address().port), token: 'e'.repeat(43), tokenSource: { type: 'manual', kind: 'entry' } }],
+  })), res9)
+  assert.equal(JSON.parse(res9.body).saved, 1, 'entry 条目保存成功（kind 不再被剥）')
+  const res10 = fakeRes()
+  await routes.get('/titlebar-tools/server-switcher')(fakeReq('GET', '/'), res10)
+  const entView = JSON.parse(res10.body).servers[0]
+  assert.equal(entView.tokenSource?.kind, 'entry', 'GET 清单回读 kind 透传')
+  const res11 = fakeRes()
+  await routes.get('/titlebar-tools/server-switcher/preflight')(fakeReq('GET', '/preflight?id=' + encodeURIComponent(entView.id)), res11)
+  const preE = JSON.parse(res11.body)
+  assert.equal(preE.ok, true, '稳定钥匙经跳板 302 → ok')
+  assert.equal(preE.status, 302)
+  assert.equal(seen[0], '/titlebar-tools/mobile-entry?key=' + 'e'.repeat(43), '打的是跳板且携带 key：' + String(seen[0]))
+  await close(server3)
 
   /* export：附件头 + 合法 JSON。 */
   const res8 = fakeRes()

@@ -1657,10 +1657,17 @@
       }
       /* 地址里粘进整条链接的兜底：剥掉跳板路径，只留 host[:port]。 */
       urlText = urlText.replace(/\/titlebar-tools\/mobile-entry.*$/i, '')
+      /* 稳定收藏 kind 去留：① 本次粘贴过稳定链接（formKeyKind）→ entry；
+         ② 编辑既有 entry 条目且 key 留空（留空 = 保持已存 key，kind 随之
+         保持）；键入 / 粘贴普通 token → 不带 kind，落盘即降级回进程
+         token（宿主半按显式值生效，省略 = 剥掉）。 */
+      const stored = editingId !== null ? (currentList?.servers ?? []).find(s => s.id === editingId) : undefined
+      const keepEntryKind = formKeyKind === 'entry'
+        || (token === '' && stored?.tokenSource?.kind === 'entry')
       const entry = {
         label: formEl.elements.label.value.trim(),
         url: urlText.replace(/[?#].*$/, '').replace(/\/+$/, ''),
-        tokenSource: { type: formEl.elements.type.value, ...(formKeyKind === 'entry' ? { kind: 'entry' } : {}) },
+        tokenSource: { type: formEl.elements.type.value, ...(keepEntryKind ? { kind: 'entry' } : {}) },
       }
       formKeyKind = 'token'
       if (entry.tokenSource.type === 'logfile') {
@@ -1749,14 +1756,17 @@
       src.className = 'src'
       src.textContent = server.tokenSource?.type === 'logfile' ? 'log'
         : server.tokenSource?.type === 'host' ? 'host'
-          : server.hasToken === true ? 'key' : L('无key', 'no key')
+          : server.tokenSource?.kind === 'entry' && server.hasToken === true ? '⭐'
+            : server.hasToken === true ? 'key' : L('无key', 'no key')
       src.title = server.tokenSource?.type === 'logfile'
         ? L('token 取自本机日志文件', 'Token read from a local log file')
         : server.tokenSource?.type === 'host'
           ? L('本宿主进程 token（自动）', 'This host\'s process token (automatic)')
-          : server.hasToken === true
-            ? L('手动保存的 key', 'Manually saved key')
-            : L('尚未保存 key', 'No key saved yet')
+          : server.tokenSource?.kind === 'entry' && server.hasToken === true
+            ? L('稳定收藏 key：预检 / 连接先打对方跳板换当时 token，对方重启不失效', 'Stable favorite key: preflight/connect exchange it via the target trampoline; survives restarts')
+            : server.hasToken === true
+              ? L('手动保存的 key', 'Manually saved key')
+              : L('尚未保存 key', 'No key saved yet')
       const badge = document.createElement('span')
       badge.className = 'badge'
       badge.dataset.state = 'wait'
