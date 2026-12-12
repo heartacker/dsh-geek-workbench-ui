@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { createForwarderServer, createRateLimiter, currentIpv4s, mobileEntryRejectionHtml, resolveNetworks, rewriteAuthorityHeaders } from '../index.js'
+import { createForwarderServer, createRateLimiter, currentIpv4s, mobileEntryRejectionHtml, resolveNetworks, rewriteAuthorityHeaders, sanitizeMobileKeys } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -224,6 +224,35 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   assert.ok(zero.includes('0 秒'), '非法 / 零时长兜底为 0 秒')
   assert.notEqual(invalid, blocked, '两种拒绝原因页面不同')
   console.log('ok  mobileEntryRejectionHtml')
+}
+
+/* ── 6. 设备钥匙数组白名单化（纯函数） ───────────────────────────────── */
+{
+  assert.equal(sanitizeMobileKeys(undefined), null, '非数组 → null（触发旧字段迁移路径）')
+  assert.equal(sanitizeMobileKeys('x'), null)
+  assert.equal(sanitizeMobileKeys({}), null)
+
+  const good = 'k'.repeat(43)
+  const kept = sanitizeMobileKeys([
+    { id: 'dev-a', label: '  我的手机  ', key: good, createdAt: 123, lastUsedAt: 456, lastIp: '10.1.1.5' },
+    { id: 'dev-b', label: '', key: good, createdAt: 'x', lastUsedAt: 'y', lastIp: 42 },  // label 缺省 / 字段畸形兜底
+    { id: 'bad-key', label: 'x', key: 'short' },          // 钥匙不合格 → 丢弃
+    { id: 'bad id!', label: 'x', key: good },             // id 含非法字符 → 丢弃
+    null, 'junk',                                          // 非对象 → 丢弃
+    { key: good },                                         // 无 id → 丢弃
+  ])
+  assert.equal(kept.length, 2)
+  assert.deepEqual(kept[0], { id: 'dev-a', label: '我的手机', key: good, createdAt: 123, lastUsedAt: 456, lastIp: '10.1.1.5' }, '合法项原样保留（label 去空白）')
+  assert.deepEqual(kept[1], { id: 'dev-b', label: '未命名设备', key: good, createdAt: 0, lastUsedAt: 0, lastIp: '' }, '畸形字段兜底为缺省')
+  assert.ok(!JSON.stringify(kept).includes('"key": "short"'), '裸 key 不会从畸形项漏进去')
+
+  const many = []
+  for (let i = 0; i < 20; i++) many.push({ id: 'dev-' + i, label: 'd' + i, key: good })
+  assert.equal(sanitizeMobileKeys(many).length, 16, '上限 16 台')
+
+  const empty = sanitizeMobileKeys([])
+  assert.deepEqual(empty, [], '空数组是权威值（吊销到零台不会被迁移复活）')
+  console.log('ok  sanitizeMobileKeys')
 }
 
 console.log('全部通过')

@@ -797,8 +797,9 @@
             '    <div class="row">',
             '      <button type="button" class="copy">复制链接</button>',
             '      <button type="button" class="open">浏览器打开</button>',
-            '      <button type="button" class="reset" hidden>重置钥匙</button>',
+            '      <button type="button" class="reset" hidden>重置全部</button>',
             '    </div>',
+            '    <div class="devices" hidden></div>',
             '  </div>',
             '</div>',
           ].join('')
@@ -811,10 +812,25 @@
           const shareOpen = sharePanel.querySelector('.open')
           const shareModes = sharePanel.querySelector('.modes')
           const shareReset = sharePanel.querySelector('.reset')
+          const shareDevices = sharePanel.querySelector('.devices')
           connectPanel.querySelector('.cshare').appendChild(sharePanel)
           let shareReqSeq = 0
           /* 令牌掩码：完整 URL 只进剪贴板不上屏，防投屏 / 旁窥泄密。 */
           const maskShareUrl = (url) => url.replace(/([?&](?:token|key)=)[^&]+/i, '$1••••••')
+          /* 相对时间（设备「上次使用」）与创建日。 */
+          const relTime = (ts) => {
+            if (typeof ts !== 'number' || ts <= 0) return '从未使用'
+            const diff = Date.now() - ts
+            if (diff < 60_000) return '刚刚使用'
+            if (diff < 3_600_000) return Math.floor(diff / 60_000) + ' 分钟前使用'
+            if (diff < 86_400_000) return Math.floor(diff / 3_600_000) + ' 小时前使用'
+            return Math.floor(diff / 86_400_000) + ' 天前使用'
+          }
+          const madeDay = (ts) => {
+            if (typeof ts !== 'number' || ts <= 0) return ''
+            const d = new Date(ts)
+            return (d.getMonth() + 1) + '月' + d.getDate() + '日创建'
+          }
           /* 复制含令牌完整链接：clipboard API 优先；非安全上下文（LAN
              http 打开的 web 版没有 clipboard API）走 execCommand 兜底。 */
           const copyShareUrl = async (url) => {
@@ -838,28 +854,123 @@
           let shareMode = 'temp'
           let shareData = null
           let shareNetwork = ''
+          let shareDeviceId = ''
+          /* 设备清单（稳定模式专属）：每台设备一把钥匙、一条收藏链接、可
+             单独吊销；「二维码」选中的设备即上方二维码 / 链接的主角。
+             null = 旧宿主半（单钥匙时代）——整个清单区隐藏。 */
+          const renderShareDevices = (devices) => {
+            if (devices === null) { shareDevices.hidden = true; shareDevices.replaceChildren(); return }
+            const show = shareMode === 'stable'
+            shareDevices.hidden = !show
+            if (!show) return
+            shareDevices.replaceChildren()
+            for (const device of devices) {
+              const row = document.createElement('div')
+              row.className = 'dev' + (device.id === shareDeviceId ? ' sel' : '')
+              row.innerHTML = [
+                '<div class="meta">',
+                '  <span class="label"></span>',
+                '  <span class="sub"></span>',
+                '</div>',
+                '<div class="ops">',
+                '  <button type="button" class="pick">二维码</button>',
+                '  <button type="button" class="revoke">吊销</button>',
+                '</div>',
+              ].join('')
+              row.querySelector('.label').textContent = device.label
+              const day = madeDay(device.createdAt)
+              row.querySelector('.sub').textContent = relTime(device.lastUsedAt)
+                + (typeof device.lastIp === 'string' && device.lastIp !== '' ? ' · ' + device.lastIp : '')
+                + (day !== '' ? ' · ' + day : '')
+              row.querySelector('.pick').onclick = () => { shareDeviceId = device.id; renderShare() }
+              row.querySelector('.revoke').onclick = () => { void revokeShareDevice(device) }
+              shareDevices.appendChild(row)
+            }
+            /* 添加设备：行内输入 + 按钮（免 prompt）。 */
+            const addRow = document.createElement('div')
+            addRow.className = 'dev add'
+            addRow.innerHTML = '<input type="text" maxlength="40" placeholder="设备名，如「我的手机」" /><button type="button" class="new">＋ 添加设备</button>'
+            const input = addRow.querySelector('input')
+            const submit = () => { void addShareDevice(input.value) }
+            addRow.querySelector('.new').onclick = submit
+            input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); submit() } })
+            shareDevices.appendChild(addRow)
+          }
+          const addShareDevice = async (label) => {
+            if (shareData === null) return
+            try {
+              const params = new URLSearchParams({ network: shareNetwork, action: 'newkey' })
+              if (typeof label === 'string' && label.trim() !== '') params.set('label', label.trim())
+              const response = await fetch('/titlebar-tools/web-server?' + params.toString(), { cache: 'no-store' })
+              const data = await response.json().catch(() => ({}))
+              if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
+              shareData = { ...shareData, devices: data.devices }
+              if (typeof data.device?.id === 'string') shareDeviceId = data.device.id
+              renderShare()
+              showToast('已添加「' + String(data.device?.label ?? '设备') + '」——手机扫它的码即收藏专属链接')
+            } catch (error) {
+              showToast('添加设备失败：' + String(error?.message ?? error))
+            }
+          }
+          const revokeShareDevice = async (device) => {
+            if (shareData === null) return
+            try {
+              const params = new URLSearchParams({ network: shareNetwork, action: 'revoke', id: device.id })
+              const response = await fetch('/titlebar-tools/web-server?' + params.toString(), { cache: 'no-store' })
+              const data = await response.json().catch(() => ({}))
+              if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
+              shareData = { ...shareData, devices: data.devices }
+              if (shareDeviceId === device.id) shareDeviceId = ''
+              renderShare()
+              showToast('已吊销「' + device.label + '」——它的收藏链接即刻失效，其他设备不受影响')
+            } catch (error) {
+              showToast('吊销失败：' + String(error?.message ?? error))
+            }
+          }
           const renderShare = () => {
             if (shareData === null) return
             const wantStable = shareMode === 'stable'
-            const stable = wantStable && typeof shareData.stableUrl === 'string'
-            const link = stable ? shareData.stableUrl : shareData.url
+            /* 旧宿主半（未更新重启）没有 devices 字段：沿用单钥匙行为。 */
+            const legacy = !Array.isArray(shareData.devices)
+            const devices = legacy ? [] : shareData.devices
+            /* 选中设备：记忆的选择 → 最新一台 → 无（零设备 = 显式添加）。 */
+            let device = devices.find((item) => item.id === shareDeviceId)
+            if (device === undefined && devices.length > 0) device = devices[devices.length - 1]
+            shareDeviceId = device === undefined ? '' : device.id
+            const stable = wantStable && (legacy
+              ? typeof shareData.stableUrl === 'string'
+              : device !== undefined)
+            const link = stable ? (legacy ? shareData.stableUrl : device.stableUrl) : shareData.url
             shareTitle.textContent = '手机访问 · ' + shareData.label + '（' + shareData.ip + '）'
-            if (wantStable && !stable) {
+            if (wantStable && !legacy && devices.length === 0) {
+              shareStatus.textContent = '尚无设备钥匙——「添加设备」生成第一条收藏链接（每台设备一把钥匙，换机 / 借出后可单独吊销）'
+            } else if (wantStable && !stable) {
               shareStatus.textContent = '宿主半未提供稳定链接（更新插件并重启软件后可用），已显示临时链接'
             } else if (stable) {
-              shareStatus.textContent = '手机收藏此链接 · 软件重启后依然有效（认证一次 30 天免登录；钥匙可随时重置作废）'
+              shareStatus.textContent = legacy
+                ? '手机收藏此链接 · 软件重启后依然有效（认证一次 30 天免登录；钥匙可随时重置作废）'
+                : '手机收藏此链接 · 软件重启后依然有效（认证一次 30 天免登录）· 当前是「' + device.label + '」的专属钥匙，可在下方单独吊销'
             } else {
               /* token 是进程级的：软件重启即换新，旧链接 / 旧码失效。 */
               shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录（软件重启后 token 换新，届时重新扫码 / 复制）'
             }
-            shareUrl.textContent = maskShareUrl(link)
-            shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr' + (stable ? '&mode=stable' : '')
-            shareOpen.disabled = false
-            shareCopy.disabled = false
-            shareReset.hidden = !stable
-            shareOpen.onclick = () => window.open(link, '_blank', 'noopener')
+            const actionable = stable || !wantStable
+            shareUrl.textContent = actionable ? maskShareUrl(link) : ''
+            if (stable && !legacy) {
+              shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr&mode=stable&device=' + encodeURIComponent(device.id)
+            } else if (stable) {
+              shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr&mode=stable'
+            } else if (wantStable) {
+              shareQr.removeAttribute('src')
+            } else {
+              shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr'
+            }
+            shareOpen.disabled = !actionable
+            shareCopy.disabled = !actionable
+            shareReset.hidden = !wantStable
+            if (actionable) shareOpen.onclick = () => window.open(link, '_blank', 'noopener')
             shareCopy.title = stable
-              ? '复制稳定收藏链接（重启不失效；可在本面板重置钥匙使其作废）'
+              ? '复制这台设备的稳定收藏链接（重启不失效；可在下方单独吊销）'
               : '复制含 token 的完整链接（token 在软件重启后失效）'
             shareCopy.onclick = async () => {
               if (await copyShareUrl(link)) {
@@ -870,6 +981,7 @@
                   : '链接已复制——token 在软件重启后失效，届时请重新复制或扫码')
               } else shareStatus.textContent = '复制失败——请改用手机扫码'
             }
+            renderShareDevices(legacy ? null : devices)
           }
           const setShareMode = (mode) => {
             shareMode = mode
@@ -885,7 +997,7 @@
             btn.addEventListener('click', () => { setShareMode(mode) })
             shareModes.appendChild(btn)
           }
-          shareReset.title = '重置稳定钥匙：旧收藏链接立即失效，生成新的（进程 token 不受影响）'
+          shareReset.title = '重置全部设备钥匙：所有旧收藏链接立即失效，另发一把新钥匙（进程 token 不受影响）'
           shareReset.onclick = async () => {
             if (shareData === null || shareReset.disabled) return
             shareReset.disabled = true
@@ -893,9 +1005,10 @@
               const response = await fetch('/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&action=rotate', { cache: 'no-store' })
               const data = await response.json().catch(() => ({}))
               if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
-              shareData = { ...shareData, stableUrl: data.stableUrl }
+              shareData = { ...shareData, stableUrl: data.stableUrl, ...(Array.isArray(data.devices) ? { devices: data.devices } : {}) }
+              shareDeviceId = Array.isArray(data.devices) && data.devices.length > 0 ? data.devices[0].id : ''
               renderShare()
-              showToast('钥匙已重置——旧收藏链接即刻失效，请重新复制 / 扫码')
+              showToast('全部钥匙已重置——所有旧收藏链接即刻失效，新钥匙已生成')
             } catch (error) {
               showToast('重置失败：' + String(error?.message ?? error))
             } finally {

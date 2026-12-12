@@ -24,13 +24,22 @@
  *   - URL = connection.authenticatedUrl(`http://<ip>:<port>`)，带进程 token；
  *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）；
  *   - action=stop 为兼容旧客户端保留：同宿主模式下无独立服务可停，直接返回。
- *   - action=rotate 重置稳定钥匙（旧收藏链接即刻作废），返回新 stableUrl；
+ *   - action=rotate 全量重置设备钥匙（旧收藏链接即刻作废）并另发一把，
+ *     返回新 stableUrl 与设备清单；
+ *   - action=newkey&label= 新增一台设备的钥匙（上限 16 台）；
+ *     action=revoke&id= 吊销指定设备（仅该设备的收藏链接失效）；
+ *   - device=<id> 指定稳定链接 / 二维码对应哪台设备（缺省 = 最新添加）；
+ *     响应 devices 数组 = 设备清单（label / 创建与上次使用时间、上次
+ *     IP、各自 stableUrl，无裸 key 字段）；
  *   - mode=stable 时返回 / 二维码渲染「稳定收藏链接」（见路由 2.5）。
  *
  * 路由 2.5  GET /titlebar-tools/mobile-entry?key=<稳定钥匙>
  *   稳定收藏跳板：进程 token 重启即换，手机收藏本链接即可跨重启免重扫。
- *   钥匙持久化于同一配置文件（mobileKey 键，43 字符 base64url），恒时
- *   比较；对上即 302 到「当时」的 token 地址——location 用相对路径，手机
+ *   钥匙持久化于同一配置文件（mobileKeys 键：每设备一条
+ *   { id, label, key, createdAt, lastUsedAt, lastIp }，上限 16 台，旧版
+ *   单钥匙 mobileKey 首读原地迁移），逐把恒时比较；命中即节流记账
+ *   lastUsedAt / lastIp（同设备同 IP 60 秒至多落盘一次）并 302 到
+ *   「当时」的 token 地址——location 用相对路径，手机
  *   浏览器按自己拨打的转发器地址解析，Host 栅栏 / cookie audience 与
  *   直接扫 token 码完全一致。与 manifest 同理不做 connection 认证守卫
  *   （钥匙即凭据，错钥匙 403）；403 / 429 一律回手机友好引导页
@@ -257,19 +266,76 @@ export function createRateLimiter({
   return { isBlocked, recordFailure, reset, size }
 }
 
-/** 首次访问生成 43 字符 base64url 钥匙并落盘；已有则原样返回。 */
-function readOrMakeMobileKey() {
-  const existing = readState()?.mobileKey
-  if (typeof existing === 'string' && /^[A-Za-z0-9_-]{20,}$/.test(existing)) return existing
-  const key = randomBytes(32).toString('base64url')
-  writeStateField('mobileKey', key)
-  return key
+/** 白名单化设备钥匙数组（纯函数供测试）：畸形项丢弃、字段截断封顶、
+ *  上限 16 台——裸 key 只进落盘文件与 stableUrl，绝不进设备清单接口。 */
+export const sanitizeMobileKeys = (value) => {
+  if (!Array.isArray(value)) return null
+  const out = []
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') continue
+    if (typeof item.key !== 'string' || !/^[A-Za-z0-9_-]{20,}$/.test(item.key)) continue
+    if (typeof item.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)) continue
+    const label = typeof item.label === 'string' && item.label.trim().length > 0 ? item.label.trim().slice(0, 40) : '未命名设备'
+    out.push({
+      id: item.id,
+      label,
+      key: item.key,
+      createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0,
+      lastUsedAt: Number.isFinite(item.lastUsedAt) ? item.lastUsedAt : 0,
+      lastIp: typeof item.lastIp === 'string' ? item.lastIp.slice(0, 64) : '',
+    })
+    if (out.length >= 16) break
+  }
+  return out
 }
 
-function rotateMobileKey() {
-  const key = randomBytes(32).toString('base64url')
-  writeStateField('mobileKey', key)
-  return key
+/** 读设备钥匙数组：mobileKeys 键（数组，含空数组）为权威；旧版单钥匙
+ *  mobileKey 首读原地迁移为一台设备（旧字段保留不动——降级回旧版插件
+ *  时原钥匙仍可用）；全无则空数组——首把钥匙由面板「添加设备」显式
+ *  创建，不再隐式生成（吊销到零台 = 全部收藏链接失效，语义诚实）。 */
+function readMobileKeys() {
+  const loaded = readState()
+  if (Array.isArray(loaded?.mobileKeys)) return sanitizeMobileKeys(loaded.mobileKeys)
+  const legacy = loaded?.mobileKey
+  if (typeof legacy === 'string' && /^[A-Za-z0-9_-]{20,}$/.test(legacy)) {
+    const migrated = [{ id: 'dev-legacy', label: '原有钥匙', key: legacy, createdAt: Date.now(), lastUsedAt: 0, lastIp: '' }]
+    writeStateField('mobileKeys', migrated)
+    return migrated
+  }
+  return []
+}
+
+function makeMobileKeyEntry(label) {
+  return {
+    id: 'dev-' + randomBytes(6).toString('base64url'),
+    label: typeof label === 'string' && label.trim().length > 0 ? label.trim().slice(0, 40) : '未命名设备',
+    key: randomBytes(32).toString('base64url'),
+    createdAt: Date.now(),
+    lastUsedAt: 0,
+    lastIp: '',
+  }
+}
+
+/** 设备的对外面（stableUrl 内嵌 key 与旧版 stableUrl 同级暴露；清单接口
+ *  不带裸 key 字段）。 */
+const devicePublic = (entry, baseUrl) => {
+  const { id, label, createdAt, lastUsedAt, lastIp, key } = entry
+  return { id, label, createdAt, lastUsedAt, lastIp, stableUrl: baseUrl + stableEntryPath(key) }
+}
+
+/* 跳板命中的节流记账：同设备同 IP 60 秒内至多落盘一次 lastUsedAt/lastIp。 */
+const keyTouchAt = new Map()
+function touchMobileKey(id, key, ip) {
+  const now = Date.now()
+  const last = keyTouchAt.get(id)
+  if (last !== undefined && last.ip === ip && now - last.ts < 60_000) return
+  keyTouchAt.set(id, { ts: now, ip })
+  const keys = readMobileKeys()
+  const hit = keys.find((entry) => entry.id === id && entry.key === key)
+  if (hit === undefined) return /* 已被吊销 / 重置：不回写 */
+  hit.lastUsedAt = now
+  hit.lastIp = ip
+  writeStateField('mobileKeys', keys)
 }
 
 function stableEntryPath(key) {
@@ -578,13 +644,38 @@ export function apply(ctx) {
       }
       const net = nets[network]
       if (query.get('action') === 'stop') { sendJson(200, { stopped: true }); return }
-      if (query.get('action') === 'rotate') {
-        const fresh = rotateMobileKey()
-        sendJson(200, { key: fresh, stableUrl: 'http://' + net.ip + ':' + String(net.port) + stableEntryPath(fresh) })
-        return
-      }
       if (net.ip === undefined) {
         sendJson(503, { error: '「' + net.label + '」当前无可用地址（适配器未连接或 IP 已变化），联网后自动恢复，无需改配置' })
+        return
+      }
+      const baseUrl = 'http://' + net.ip + ':' + String(net.port)
+      /* 钥匙管理动作（有地址即可，无需监听转发器）：全部附带设备清单；
+         旧客户端（单钥匙时代）只认 stableUrl 字段，形状向后兼容。 */
+      if (query.get('action') === 'rotate') {
+        /* 全量重置：所有旧收藏链接即刻作废，另发一把新钥匙。 */
+        const fresh = makeMobileKeyEntry('手机 1')
+        writeStateField('mobileKeys', [fresh])
+        keyTouchAt.clear()
+        sendJson(200, { key: fresh.key, stableUrl: baseUrl + stableEntryPath(fresh.key), devices: [devicePublic(fresh, baseUrl)] })
+        return
+      }
+      if (query.get('action') === 'newkey') {
+        const keys = readMobileKeys()
+        if (keys.length >= 16) { sendJson(400, { error: '设备钥匙已达上限（16 台），先吊销不再用的设备' }); return }
+        const fresh = makeMobileKeyEntry(query.get('label'))
+        keys.push(fresh)
+        writeStateField('mobileKeys', keys)
+        sendJson(200, { device: devicePublic(fresh, baseUrl), devices: keys.map((entry) => devicePublic(entry, baseUrl)) })
+        return
+      }
+      if (query.get('action') === 'revoke') {
+        const id = query.get('id') ?? ''
+        const keys = readMobileKeys()
+        const next = keys.filter((entry) => entry.id !== id)
+        if (next.length === keys.length) { sendJson(400, { error: '没有这台设备（可能已被吊销）' }); return }
+        writeStateField('mobileKeys', next)
+        keyTouchAt.delete(id)
+        sendJson(200, { ok: true, devices: next.map((entry) => devicePublic(entry, baseUrl)) })
         return
       }
       const server = ensureForwarder(net.ip, net.port, targetPort)
@@ -592,10 +683,22 @@ export function apply(ctx) {
         sendJson(503, { error: net.ip + ':' + String(net.port) + ' 监听失败（端口被占用或网络刚变化），请重试' })
         return
       }
-      const url = ctx.connection.authenticatedUrl('http://' + net.ip + ':' + String(net.port))
-      const stableUrl = 'http://' + net.ip + ':' + String(net.port) + stableEntryPath(readOrMakeMobileKey())
+      const url = ctx.connection.authenticatedUrl(baseUrl)
+      const keys = readMobileKeys()
+      /* 稳定链接的设备选择：device=<id> 指定，缺省 = 最新添加的一台；
+       * devices = 设备清单（各自 stableUrl，无裸 key）；空数组 = 尚无钥匙
+       * （首把由面板「添加设备」显式创建，不再隐式生成）。 */
+      const wantedId = query.get('device')
+      const selected = wantedId !== null && wantedId !== ''
+        ? keys.find((entry) => entry.id === wantedId)
+        : keys.length > 0 ? keys[keys.length - 1] : undefined
+      const stableUrl = selected === undefined ? null : baseUrl + stableEntryPath(selected.key)
       if (query.get('format') === 'qr') {
         try {
+          if (query.get('mode') === 'stable' && stableUrl === null) {
+            sendJson(409, { error: '尚无设备钥匙——先在面板「添加设备」生成收藏链接' })
+            return
+          }
           const qr = qrcode(0, 'M')
           qr.addData(query.get('mode') === 'stable' ? stableUrl : url)
           qr.make()
@@ -609,7 +712,7 @@ export function apply(ctx) {
         }
         return
       }
-      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl })
+      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl, devices: keys.map((entry) => devicePublic(entry, baseUrl)) })
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
 
@@ -631,8 +734,12 @@ export function apply(ctx) {
         return
       }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
-      const expected = readState()?.mobileKey
-      if (typeof expected !== 'string' || !keyMatches(query.get('key') ?? '', expected)) {
+      const provided = query.get('key') ?? ''
+      let matched = null
+      for (const entry of readMobileKeys()) {
+        if (keyMatches(provided, entry.key)) { matched = entry; break }
+      }
+      if (matched === null) {
         mobileEntryLimiter.recordFailure(clientIp)
         res.statusCode = 403
         res.setHeader('content-type', 'text/html; charset=utf-8')
@@ -641,6 +748,7 @@ export function apply(ctx) {
         return
       }
       mobileEntryLimiter.reset(clientIp)
+      touchMobileKey(matched.id, matched.key, clientIp)
       /* 相对化 302：authenticatedUrl(base) = base + /?token=…，剥掉 base
          让手机浏览器按自己拨打的地址解析——转发器已把 Host 规范化为回环，
          这里无从得知也无需得知手机侧地址。 */
