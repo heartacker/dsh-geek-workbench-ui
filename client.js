@@ -109,6 +109,41 @@
            桌面入驻连接中心第三分区；手机长按输入药丸 / #dsh-ctb-diag 打开。 */
         const modulesDiag = await require.async('./client.modulesdiag.js')
         modulesDiag.init(ctx, settings)
+        /* 「在手机打开」深链落地：手机扫含 #dsh-open=<会话 id> 的二维码
+           （临时 token 链接直达；稳定收藏链接经跳板 302，fragment 按
+           RFC 7231 §7.1.2 由浏览器保留，跳板无需改动），登录落地后等
+           会话清单就绪即自动打开该会话。幂等防热重载重放；hash 先清再等
+           （刷新 / 分享不重复触发）；清单就绪但无此会话 / 20 秒超时 =
+           静默放弃。 */
+        if (window.__dshCtbDeepLinkApplied !== true) {
+          window.__dshCtbDeepLinkApplied = true
+          let deepSessionId = ''
+          try {
+            const match = /^#dsh-open=([A-Za-z0-9_-]{6,128})$/.exec(window.location.hash)
+            if (match !== null) {
+              deepSessionId = match[1]
+              window.history.replaceState(null, '', window.location.pathname + window.location.search)
+            }
+          } catch { /* hash 不可读：忽略 */ }
+          if (deepSessionId !== '') {
+            ctx.effect(() => {
+              const stop = () => {
+                window.clearTimeout(timer)
+                try { stopList() } catch { /* 已停 */ }
+              }
+              const timer = window.setTimeout(stop, 20_000)
+              const stopList = ctx.sessions.list.subscribe(() => {
+                try {
+                  const list = ctx.sessions.list.getSnapshot()
+                  if (list === null || (list.ids ?? []).length === 0) return
+                  stop()
+                  if (list.ids.includes(deepSessionId)) ctx.uiWorkspace.openSession(deepSessionId)
+                } catch { stop() }
+              })
+              return stop
+            }, 'titlebar-tools: #dsh-open deep link')
+          }
+        }
         ctx.effect(() => {
           const root = document.documentElement
           /* ── 运行模式判定 ──
@@ -855,6 +890,14 @@
           let shareData = null
           let shareNetwork = ''
           let shareDeviceId = ''
+          let shareOpenSession = ''
+          /* 「在手机打开」会话深链：openConnect(id) 置位、面板关闭清零；
+           * 所有 web-server 请求（二维码 SVG、钥匙管理动作）统一带上。 */
+          const shareQuery = (params) => {
+            const search = new URLSearchParams(params)
+            if (shareOpenSession !== '') search.set('open', shareOpenSession)
+            return '/titlebar-tools/web-server?' + search.toString()
+          }
           /* 设备清单（稳定模式专属）：每台设备一把钥匙、一条收藏链接、可
              单独吊销；「二维码」选中的设备即上方二维码 / 链接的主角。
              null = 旧宿主半（单钥匙时代）——整个清单区隐藏。 */
@@ -899,9 +942,9 @@
           const addShareDevice = async (label) => {
             if (shareData === null) return
             try {
-              const params = new URLSearchParams({ network: shareNetwork, action: 'newkey' })
-              if (typeof label === 'string' && label.trim() !== '') params.set('label', label.trim())
-              const response = await fetch('/titlebar-tools/web-server?' + params.toString(), { cache: 'no-store' })
+              const params = { network: shareNetwork, action: 'newkey' }
+              if (typeof label === 'string' && label.trim() !== '') params.label = label.trim()
+              const response = await fetch(shareQuery(params), { cache: 'no-store' })
               const data = await response.json().catch(() => ({}))
               if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
               shareData = { ...shareData, devices: data.devices }
@@ -915,8 +958,7 @@
           const revokeShareDevice = async (device) => {
             if (shareData === null) return
             try {
-              const params = new URLSearchParams({ network: shareNetwork, action: 'revoke', id: device.id })
-              const response = await fetch('/titlebar-tools/web-server?' + params.toString(), { cache: 'no-store' })
+              const response = await fetch(shareQuery({ network: shareNetwork, action: 'revoke', id: device.id }), { cache: 'no-store' })
               const data = await response.json().catch(() => ({}))
               if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
               shareData = { ...shareData, devices: data.devices }
@@ -954,17 +996,16 @@
               /* token 是进程级的：软件重启即换新，旧链接 / 旧码失效。 */
               shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录（软件重启后 token 换新，届时重新扫码 / 复制）'
             }
+            if (shareOpenSession !== '' && (stable || !wantStable)) shareStatus.textContent += ' · 链接含「在手机打开」深链'
             const actionable = stable || !wantStable
             shareUrl.textContent = actionable ? maskShareUrl(link) : ''
-            if (stable && !legacy) {
-              shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr&mode=stable&device=' + encodeURIComponent(device.id)
-            } else if (stable) {
-              shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr&mode=stable'
-            } else if (wantStable) {
-              shareQr.removeAttribute('src')
-            } else {
-              shareQr.src = '/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&format=qr'
+            const qrParams = { network: shareNetwork, format: 'qr' }
+            if (stable) {
+              qrParams.mode = 'stable'
+              if (!legacy) qrParams.device = device.id
             }
+            if (stable || !wantStable) shareQr.src = shareQuery(qrParams)
+            else shareQr.removeAttribute('src')
             shareOpen.disabled = !actionable
             shareCopy.disabled = !actionable
             shareReset.hidden = !wantStable
@@ -1002,7 +1043,7 @@
             if (shareData === null || shareReset.disabled) return
             shareReset.disabled = true
             try {
-              const response = await fetch('/titlebar-tools/web-server?network=' + encodeURIComponent(shareNetwork) + '&action=rotate', { cache: 'no-store' })
+              const response = await fetch(shareQuery({ network: shareNetwork, action: 'rotate' }), { cache: 'no-store' })
               const data = await response.json().catch(() => ({}))
               if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
               shareData = { ...shareData, stableUrl: data.stableUrl, ...(Array.isArray(data.devices) ? { devices: data.devices } : {}) }
@@ -1025,8 +1066,7 @@
             shareOpen.disabled = true
             shareCopy.disabled = true
             try {
-              const encoded = encodeURIComponent(network)
-              const response = await fetch('/titlebar-tools/web-server?network=' + encoded, { cache: 'no-store' })
+              const response = await fetch(shareQuery({ network }), { cache: 'no-store' })
               if (seq !== shareReqSeq) return
               if (!response.ok) {
                 let errMsg = 'HTTP ' + String(response.status)
@@ -1085,8 +1125,9 @@
              服务器分区（桌面壳且功能开）由模块 activate 刷新清单与预检；
              再点按钮或点壳层 ✕ / Esc / 点外部即整体关闭。 */
           const connectServerReady = () => serverSwitch.supported() && settings.isEnabled('switch')
-          const openConnect = () => {
+          const openConnect = (openSession = '') => {
             closeMenu(); closeMonitor(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
+            shareOpenSession = typeof openSession === 'string' && openSession !== '' ? openSession : ''
             connectPanel.querySelector('.cserver').hidden = !connectServerReady()
             connectPanel.hidden = false
             void showShare()
@@ -1094,6 +1135,7 @@
           }
           const closeConnect = () => {
             shareReqSeq++
+            shareOpenSession = ''
             connectPanel.hidden = true
             serverSwitch.close()
           }
@@ -1567,6 +1609,7 @@
             }
             addAction(pinnedSet.has(id) ? '取消固定标签' : '固定到最前 📌', () => togglePinTab(id))
             addAction('重命名会话（或双击）', () => beginTabRename(tab, id))
+            addAction('在手机打开 📱', () => { openConnect(id) })
             addAction('存档会话', () => { void archiveTabSession(id, false) })
             let tabRunning = false
             try {

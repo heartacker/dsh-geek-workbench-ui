@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { createForwarderServer, createRateLimiter, currentIpv4s, mobileEntryRejectionHtml, resolveNetworks, rewriteAuthorityHeaders, sanitizeMobileKeys } from '../index.js'
+import { createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, mobileEntryRejectionHtml, resolveNetworks, rewriteAuthorityHeaders, sanitizeMobileKeys } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -253,6 +253,23 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   const empty = sanitizeMobileKeys([])
   assert.deepEqual(empty, [], '空数组是权威值（吊销到零台不会被迁移复活）')
   console.log('ok  sanitizeMobileKeys')
+}
+
+/* ── 7. 「在手机打开」深链后缀（纯函数） ────────────────────────────── */
+{
+  assert.equal(deepLinkSuffix('ses_abc123XYZ'), '#dsh-open=ses_abc123XYZ', '合法会话 id → 深链后缀')
+  assert.equal(deepLinkSuffix('a'.repeat(128)), '#dsh-open=' + 'a'.repeat(128), '128 位上限含边界')
+  assert.equal(deepLinkSuffix(undefined), '', '缺省 → 空串')
+  assert.equal(deepLinkSuffix(''), '', '空串 → 空串')
+  assert.equal(deepLinkSuffix(null), '', 'null → 空串')
+  assert.equal(deepLinkSuffix('abc'), '', '过短（<6）拒绝')
+  assert.equal(deepLinkSuffix('a'.repeat(129)), '', '过长（>128）拒绝')
+  assert.equal(deepLinkSuffix('abc def'), '', '空格拒绝')
+  assert.equal(deepLinkSuffix('a#b'), '', '# 拒绝（防再拆 fragment）')
+  assert.equal(deepLinkSuffix('../etc'), '', '路径穿越字符拒绝')
+  assert.equal(deepLinkSuffix("a'b"), '', '引号拒绝')
+  assert.equal(deepLinkSuffix('a&b=c'), '', '查询参数字符拒绝')
+  console.log('ok  deepLinkSuffix')
 }
 
 console.log('全部通过')

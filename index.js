@@ -31,6 +31,10 @@
  *   - device=<id> 指定稳定链接 / 二维码对应哪台设备（缺省 = 最新添加）；
  *     响应 devices 数组 = 设备清单（label / 创建与上次使用时间、上次
  *     IP、各自 stableUrl，无裸 key 字段）；
+ *   - open=<会话 id> 为临时 / 稳定链接、设备清单 stableUrl 与二维码追加
+ *     #dsh-open= 深链（白名单校验，手机落地后自动打开该会话——见客户端
+ *     启动期的 #dsh-open 处理；稳定收藏经跳板 302，fragment 由浏览器
+ *     按 RFC 7231 保留，跳板无需改动）；
  *   - mode=stable 时返回 / 二维码渲染「稳定收藏链接」（见路由 2.5）。
  *
  * 路由 2.5  GET /titlebar-tools/mobile-entry?key=<稳定钥匙>
@@ -317,10 +321,10 @@ function makeMobileKeyEntry(label) {
 }
 
 /** 设备的对外面（stableUrl 内嵌 key 与旧版 stableUrl 同级暴露；清单接口
- *  不带裸 key 字段）。 */
-const devicePublic = (entry, baseUrl) => {
+ *  不带裸 key 字段）。deepLink = 「在手机打开」后缀（#dsh-open=…）。 */
+const devicePublic = (entry, baseUrl, deepLink = '') => {
   const { id, label, createdAt, lastUsedAt, lastIp, key } = entry
-  return { id, label, createdAt, lastUsedAt, lastIp, stableUrl: baseUrl + stableEntryPath(key) }
+  return { id, label, createdAt, lastUsedAt, lastIp, stableUrl: baseUrl + stableEntryPath(key) + deepLink }
 }
 
 /* 跳板命中的节流记账：同设备同 IP 60 秒内至多落盘一次 lastUsedAt/lastIp。 */
@@ -340,6 +344,16 @@ function touchMobileKey(id, key, ip) {
 
 function stableEntryPath(key) {
   return '/titlebar-tools/mobile-entry?key=' + encodeURIComponent(key)
+}
+
+/** open 参数 → 「在手机打开」深链后缀（纯函数供测试）：会话 id 白名单
+ *  校验（6–128 位 base64url 字符集），非法值一律空串——绝不把外来字符
+ *  拼进 URL fragment。fragment 不随请求发给服务器，但按 RFC 7231 §7.1.2，
+ *  302/303 的 Location 无 fragment 时浏览器保留原请求的 fragment（与
+ *  官方 #dsh-back= 同款存活路径），稳定收藏跳板因此无需任何改动。 */
+export const deepLinkSuffix = (openParam) => {
+  if (typeof openParam !== 'string' || !/^[A-Za-z0-9_-]{6,128}$/.test(openParam)) return ''
+  return '#dsh-open=' + openParam
 }
 
 /** 稳定收藏跳板的拒绝页（手机友好引导，纯函数供测试）。
@@ -649,6 +663,8 @@ export function apply(ctx) {
         return
       }
       const baseUrl = 'http://' + net.ip + ':' + String(net.port)
+      /* 「在手机打开」深链：open=<会话 id>（白名单校验，非法值忽略）。 */
+      const deepLink = deepLinkSuffix(query.get('open'))
       /* 钥匙管理动作（有地址即可，无需监听转发器）：全部附带设备清单；
          旧客户端（单钥匙时代）只认 stableUrl 字段，形状向后兼容。 */
       if (query.get('action') === 'rotate') {
@@ -656,7 +672,7 @@ export function apply(ctx) {
         const fresh = makeMobileKeyEntry('手机 1')
         writeStateField('mobileKeys', [fresh])
         keyTouchAt.clear()
-        sendJson(200, { key: fresh.key, stableUrl: baseUrl + stableEntryPath(fresh.key), devices: [devicePublic(fresh, baseUrl)] })
+        sendJson(200, { key: fresh.key, stableUrl: baseUrl + stableEntryPath(fresh.key) + deepLink, devices: [devicePublic(fresh, baseUrl, deepLink)] })
         return
       }
       if (query.get('action') === 'newkey') {
@@ -665,7 +681,7 @@ export function apply(ctx) {
         const fresh = makeMobileKeyEntry(query.get('label'))
         keys.push(fresh)
         writeStateField('mobileKeys', keys)
-        sendJson(200, { device: devicePublic(fresh, baseUrl), devices: keys.map((entry) => devicePublic(entry, baseUrl)) })
+        sendJson(200, { device: devicePublic(fresh, baseUrl, deepLink), devices: keys.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
         return
       }
       if (query.get('action') === 'revoke') {
@@ -675,7 +691,7 @@ export function apply(ctx) {
         if (next.length === keys.length) { sendJson(400, { error: '没有这台设备（可能已被吊销）' }); return }
         writeStateField('mobileKeys', next)
         keyTouchAt.delete(id)
-        sendJson(200, { ok: true, devices: next.map((entry) => devicePublic(entry, baseUrl)) })
+        sendJson(200, { ok: true, devices: next.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
         return
       }
       const server = ensureForwarder(net.ip, net.port, targetPort)
@@ -683,7 +699,7 @@ export function apply(ctx) {
         sendJson(503, { error: net.ip + ':' + String(net.port) + ' 监听失败（端口被占用或网络刚变化），请重试' })
         return
       }
-      const url = ctx.connection.authenticatedUrl(baseUrl)
+      const url = ctx.connection.authenticatedUrl(baseUrl) + deepLink
       const keys = readMobileKeys()
       /* 稳定链接的设备选择：device=<id> 指定，缺省 = 最新添加的一台；
        * devices = 设备清单（各自 stableUrl，无裸 key）；空数组 = 尚无钥匙
@@ -692,7 +708,7 @@ export function apply(ctx) {
       const selected = wantedId !== null && wantedId !== ''
         ? keys.find((entry) => entry.id === wantedId)
         : keys.length > 0 ? keys[keys.length - 1] : undefined
-      const stableUrl = selected === undefined ? null : baseUrl + stableEntryPath(selected.key)
+      const stableUrl = selected === undefined ? null : baseUrl + stableEntryPath(selected.key) + deepLink
       if (query.get('format') === 'qr') {
         try {
           if (query.get('mode') === 'stable' && stableUrl === null) {
@@ -712,7 +728,7 @@ export function apply(ctx) {
         }
         return
       }
-      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl, devices: keys.map((entry) => devicePublic(entry, baseUrl)) })
+      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl, devices: keys.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
 
