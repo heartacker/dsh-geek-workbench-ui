@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeMobileKeys } from '../index.js'
+import { authzBlockedHtml, authzBlockReason, authzCodeState, authzWaitingHtml, clientIpOf, createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, makeAuthzCode, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeAuthzCodes, sanitizeAuthzSessions, sanitizeMobileKeys } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -298,6 +298,94 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   assert.equal(deepLinkSuffix("a'b"), '', '引号拒绝')
   assert.equal(deepLinkSuffix('a&b=c'), '', '查询参数字符拒绝')
   console.log('ok  deepLinkSuffix')
+}
+
+/* ── 8. 授权接入：纯函数 ────────────────────────────────────────────── */
+{
+  const code = makeAuthzCode()
+  assert.match(code, /^[A-Za-z0-9_-]{8}$/, '授权码 = 8 位 base64url')
+  assert.notEqual(makeAuthzCode(), makeAuthzCode(), '随机不重复')
+
+  assert.equal(sanitizeAuthzCodes('x'), null)
+  const codes = sanitizeAuthzCodes([
+    { id: 'auth-a', code, status: 'pending', createdAt: 1, expiresAt: 2, ip: '10.0.0.5', ua: ' iPhone · Safari ' },
+    { id: 'bad code!', code },
+    { id: 'auth-b', code: 'short' },
+    null, 'junk',
+  ])
+  assert.equal(codes.length, 1, '畸形项丢弃')
+  assert.deepEqual(codes[0], { id: 'auth-a', code, status: 'pending', createdAt: 1, expiresAt: 2, released: false, ip: '10.0.0.5', ua: 'iPhone · Safari' }, '合法项收敛保留')
+  const many = []
+  for (let i = 0; i < 12; i++) many.push({ id: 'auth-' + i, code: makeAuthzCode() })
+  assert.equal(sanitizeAuthzCodes(many).length, 8, '授权码上限 8 条')
+
+  assert.equal(sanitizeAuthzSessions('x'), null)
+  const sessions = sanitizeAuthzSessions([
+    { id: 'ses-a', ip: '10.0.0.5', ua: 'Android · Chrome', approvedAt: 5, expiresAt: 6 },
+    { id: 'bad ip', ip: '' },
+    null,
+  ])
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].revoked, false, '缺省未撤销')
+
+  const now = 1_000_000
+  const mkCode = (over) => ({ id: 'auth-x', code, status: 'pending', createdAt: 0, expiresAt: now + 1000, ...over })
+  assert.equal(authzCodeState(mkCode({}), now), 'pending')
+  assert.equal(authzCodeState(mkCode({ status: 'approved' }), now), 'approved')
+  assert.equal(authzCodeState(mkCode({ status: 'approved', expiresAt: now - 1 }), now), 'expired', '过期优先于已批准')
+  assert.equal(authzCodeState(mkCode({ status: 'denied' }), now), 'denied')
+  assert.equal(authzCodeState(null, now), 'expired')
+
+  assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now + 1000, revoked: false }], '10.0.0.5', now), null, '有效会话放行')
+  assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now + 1000, revoked: true }], '10.0.0.5', now), 'revoked', '撤销 → 拦')
+  assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now - 1, revoked: false }], '10.0.0.5', now), 'expired', '到期 → 拦')
+  assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now + 1000, revoked: false }], '10.0.0.9', now), null, '无记录 IP 放行（不误伤本机 / 其他设备）')
+  assert.equal(authzBlockReason(undefined, '10.0.0.5', now), null)
+
+  assert.equal(clientIpOf({ headers: { 'x-forwarded-for': '10.1.2.3, 10.0.0.1' }, socket: { remoteAddress: '127.0.0.1' } }), '10.1.2.3', 'XFF 首个 = 真实拨号 IP')
+  assert.equal(clientIpOf({ headers: {}, socket: { remoteAddress: '::ffff:192.168.1.7' } }), '192.168.1.7', '::ffff: 前缀归一')
+  assert.equal(clientIpOf({ headers: {}, socket: { remoteAddress: '::1' } }), '127.0.0.1')
+  assert.equal(clientIpOf({ headers: {}, socket: {} }), 'unknown')
+
+  assert.ok(authzWaitingHtml('Ab3xYz09').includes('Ab3xYz09'), '等待页内嵌轮询码')
+  assert.ok(authzWaitingHtml('Ab3xYz09').includes('/titlebar-tools/authz-poll'), '等待页轮询授权路由')
+  assert.ok(authzWaitingHtml('<script>x</script>').includes('""'), '非法码不入页（防注入）')
+  const blockedPage = authzBlockedHtml('revoked')
+  assert.ok(blockedPage.includes('断开'), '撤销拦截页文案')
+  assert.ok(authzBlockedHtml('expired').includes('到期'), '到期拦截页文案')
+  assert.notEqual(blockedPage, authzBlockedHtml('expired'), '两种拦截原因页面不同')
+  assert.ok(!/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/.test(blockedPage), '拦截页不回显 IP')
+  console.log('ok  授权接入纯函数')
+}
+
+/* ── 9. 转发器 IP 门禁：命中 403 + 敲门豁免 + XFF 覆写 ──────────────── */
+{
+  const upstream = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => res.end(JSON.stringify({ xff: req.headers['x-forwarded-for'] ?? null })))
+  })
+  await listen(upstream, '127.0.0.1', 0)
+  const upstreamPort = upstream.address().port
+  /* 本机测试实际拨号 IP = 127.0.0.1，拦它即命中门禁。 */
+  const forwarder = createForwarderServer(upstreamPort, {
+    isBlocked: (ip) => (ip === '127.0.0.1' ? 'revoked' : null),
+    track: () => {},
+  })
+  await listen(forwarder, '127.0.0.1', 0)
+  const port = forwarder.address().port
+  try {
+    const blocked = await roundTrip(port, '/anything', { host: 'x' }, 'GET')
+    assert.equal(blocked.status, 403, '命中门禁 → 403')
+    assert.ok(blocked.body.includes('断开'), '拦截回撤销文案页')
+    const open = await roundTrip(port, '/titlebar-tools/authz-poll?code=x', { host: 'x' }, 'GET')
+    assert.notEqual(open.status, 403, '敲门通道（authz-* 路径）豁免门禁')
+    const echo = JSON.parse(open.body)
+    assert.equal(echo.xff, '127.0.0.1', '转发请求带覆写的 x-forwarded-for')
+  } finally {
+    forwarder.close()
+    upstream.close()
+  }
+  console.log('ok  转发器 IP 门禁 + 敲门豁免 + XFF')
 }
 
 console.log('全部通过')

@@ -52,6 +52,15 @@
  *   （mobileEntryRejectionHtml：固定文案、深浅色自适应、零外部资源，
  *   绝不回显 key / IP 等请求细节）。
  *
+ * 路由 2.6/2.7  GET /titlebar-tools/authz-entry?code=… / authz-poll?code=…
+ *   授权接入（临时访客批准制）：本机生成一次性授权码（10 分钟）→ 访客
+ *   打开等待页（转发器覆写 XFF，登记真实 ip / ua 供审批展示）→ 本机
+ *   「接受」→ 轮询一次性放行当次进程 token 的相对地址（同源跳转，
+ *   cookie 与直接扫 token 码完全一致）；「拒绝」回终态页。已授会话默认
+ *   4 小时，本机随时断开——转发器 IP 门禁（createForwarderServer 的
+ *   gate）对撤销 / 到期访客的 HTTP 与 WS 升级一律 403，活 WS socket 即
+ *   断；authz-* 路径为敲门通道，豁免门禁（被断开的访客仍可重新申请）。
+ *
  * 另含服务器切换（「换心不换皮」）路由组 /titlebar-tools/server-switcher*：
  *   清单 CRUD / token 解析 / 预检 / 导出，实现与说明见 serverswitch.js。
  */
@@ -581,14 +590,33 @@ export function rewriteAuthorityHeaders(headers, fromAuthority, toAuthority) {
 /**
  * 建一个绑定手机可拨地址的反向代理，转发到宿主 webserver 的回环监听。
  * 普通用户权限即可（netsh portproxy 才需要管理员）。
+ *
+ * gate（可选）= 授权接入的 IP 门禁：isBlocked(ip) → 拦截原因或 null；
+ * track(ip, socket) 登记 upgrade 长连 socket（撤销时由宿主销毁）。
+ * 命中即 403 不再转发——HTTP 与 WS 升级都在门口拦。转发请求统一「覆写」
+ * x-forwarded-for 为真实拨号 IP（本转发器是唯一写入方，访客伪造的 XFF
+ * 到此被纠正；本机直连回环的请求没有该头，不受影响——宿主半的跳板 /
+ * 授权路由据此取来源 IP）。
  */
-export function createForwarderServer(targetPort) {
+export function createForwarderServer(targetPort, gate = null) {
   const toAuthority = '127.0.0.1:' + String(targetPort)
   const server = createServer((req, res) => {
     const dialed = dialedAuthorityOf(req.socket)
     if (dialed === undefined) {
       res.destroy()
       return
+    }
+    const clientIp = normalizeLocalAddress(req.socket.remoteAddress)
+    /* 敲门通道豁免：授权入口 / 轮询永远放行——被断开的访客必须还能
+       重新申请授权，否则「接受后再断开」就成了死局。 */
+    const openDoor = typeof req.url === 'string' && req.url.startsWith('/titlebar-tools/authz-')
+    if (gate !== null && !openDoor && clientIp !== undefined) {
+      const reason = gate.isBlocked(clientIp)
+      if (reason !== null) {
+        res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(authzBlockedHtml(reason))
+        return
+      }
     }
     const upstream = httpRequest(
       {
@@ -597,7 +625,10 @@ export function createForwarderServer(targetPort) {
         method: req.method,
         path: req.url,
         /* 普通请求：逐跳头交由 Node 客户端重新管理（分帧/长度）。 */
-        headers: stripHeaders(rewriteAuthorityHeaders(req.headers, dialed, toAuthority), REQUEST_HOP_BY_HOP),
+        headers: {
+          ...stripHeaders(rewriteAuthorityHeaders(req.headers, dialed, toAuthority), REQUEST_HOP_BY_HOP),
+          ...(clientIp !== undefined ? { 'x-forwarded-for': clientIp } : {}),
+        },
       },
       upstreamRes => {
         res.writeHead(upstreamRes.statusCode ?? 502, stripHeaders(upstreamRes.headers, RESPONSE_HOP_BY_HOP))
@@ -616,18 +647,29 @@ export function createForwarderServer(targetPort) {
       socket.destroy()
       return
     }
+    const clientIp = normalizeLocalAddress(req.socket.remoteAddress)
+    if (gate !== null && clientIp !== undefined) {
+      const reason = gate.isBlocked(clientIp)
+      if (reason !== null) {
+        socket.write('HTTP/1.1 403 Forbidden\r\ncontent-type: text/html; charset=utf-8\r\nconnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+    }
     const headers = rewriteAuthorityHeaders(req.headers, dialed, toAuthority)
     let raw = req.method + ' ' + String(req.url) + ' HTTP/1.1\r\n'
     for (const [name, value] of Object.entries(headers)) {
       if (value === undefined) continue
       for (const item of Array.isArray(value) ? value : [value]) raw += name + ': ' + String(item) + '\r\n'
     }
+    if (clientIp !== undefined) raw += 'x-forwarded-for: ' + clientIp + '\r\n'
     raw += '\r\n'
     const upstream = tcpConnect({ host: '127.0.0.1', port: targetPort }, () => {
       upstream.write(raw)
       if (head !== undefined && head.length > 0) upstream.write(head)
       upstream.pipe(socket)
       socket.pipe(upstream)
+      if (gate !== null && clientIp !== undefined) gate.track(clientIp, socket)
     })
     socket.on('error', () => upstream.destroy())
     upstream.on('error', () => socket.destroy())
@@ -635,11 +677,11 @@ export function createForwarderServer(targetPort) {
   return server
 }
 
-function ensureForwarder(ip, port, targetPort) {
+function ensureForwarder(ip, port, targetPort, gate = null) {
   const key = ip + ':' + String(port)
   const existing = forwarders.get(key)
   if (existing !== undefined) return existing
-  const server = createForwarderServer(targetPort)
+  const server = createForwarderServer(targetPort, gate)
   server.once('error', () => { forwarders.delete(key) })
   server.listen(port, ip)
   forwarders.set(key, server)
@@ -666,12 +708,208 @@ function whenListening(server) {
   })
 }
 
+/* ==================== 授权接入（临时访客批准制） ====================
+ * 一次性授权码：本机生成 → 访客打开等待页 → 本机「接受」→ 跳当前 token
+ * 地址完成正常认证（cookie 照常签发）；本机可随时断开。中断由转发器
+ * IP 门禁执行（见 createForwarderServer 的 gate）：撤销/到期的访客 IP，
+ * HTTP 与 WS 升级都在门口 403，已建立的 WS socket 被主动销毁。
+ * 门禁语义 = 黑名单：只拦「有会话记录且已撤销/到期」的 IP；本机与其余
+ * 局域网设备（无会话记录）一律放行——不误伤 owner 自己。 */
+
+/** 授权码有效期：生成后 10 分钟内打开有效，访客打开即进入等待审批。 */
+export const AUTHZ_CODE_TTL_MS = 10 * 60 * 1000
+
+/** 授予会话默认时长：接受后 4 小时，本机可随时断开（撤销立即生效）。 */
+export const AUTHZ_SESSION_TTL_MS = 4 * 60 * 60 * 1000
+
+/** 授权码 / 会话清单上限（防堆积，超出淘汰最旧）。 */
+const AUTHZ_MAX_CODES = 8
+const AUTHZ_MAX_SESSIONS = 8
+
+/** 纯函数供测试：8 位 base64url 授权码（48 bit 随机）。 */
+export const makeAuthzCode = () => randomBytes(6).toString('base64url')
+
+const trimAuthzUa = (value) => typeof value === 'string' ? value.trim().slice(0, 120) : ''
+
+/** 纯函数供测试：授权码当下状态（expired 优先——过期即使已批准也不再放行）。 */
+export const authzCodeState = (entry, now = Date.now()) => {
+  if (entry === null || typeof entry !== 'object') return 'expired'
+  if ((Number(entry.expiresAt) || 0) <= now) return 'expired'
+  return entry.status === 'approved' ? 'approved'
+    : entry.status === 'denied' ? 'denied' : 'pending'
+}
+
+/** 授权码白名单化（纯函数供测试）：畸形丢弃、字段收敛、上限封顶。 */
+export const sanitizeAuthzCodes = (value) => {
+  if (!Array.isArray(value)) return null
+  const out = []
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') continue
+    const code = typeof item.code === 'string' ? item.code : ''
+    const id = typeof item.id === 'string' ? item.id : ''
+    if (!/^[A-Za-z0-9_-]{6,16}$/.test(code) || !/^[A-Za-z0-9_-]{3,32}$/.test(id)) continue
+    const status = item.status === 'approved' || item.status === 'denied' ? item.status : 'pending'
+    out.push({
+      id, code, status,
+      createdAt: Number(item.createdAt) || 0,
+      expiresAt: Number(item.expiresAt) || 0,
+      released: item.released === true,
+      ip: typeof item.ip === 'string' ? item.ip.slice(0, 45) : '',
+      ua: trimAuthzUa(item.ua),
+    })
+    if (out.length >= AUTHZ_MAX_CODES) break
+  }
+  return out
+}
+
+/** 授权会话白名单化（纯函数供测试）。 */
+export const sanitizeAuthzSessions = (value) => {
+  if (!Array.isArray(value)) return null
+  const out = []
+  for (const item of value) {
+    if (item === null || typeof item !== 'object') continue
+    const id = typeof item.id === 'string' ? item.id : ''
+    const ip = typeof item.ip === 'string' ? item.ip : ''
+    if (!/^[A-Za-z0-9_-]{3,32}$/.test(id) || ip === '' || ip.length > 45) continue
+    out.push({
+      id, ip,
+      ua: trimAuthzUa(item.ua),
+      approvedAt: Number(item.approvedAt) || 0,
+      expiresAt: Number(item.expiresAt) || 0,
+      revoked: item.revoked === true,
+    })
+    if (out.length >= AUTHZ_MAX_SESSIONS) break
+  }
+  return out
+}
+
+/** 纯函数供测试：该 IP 是否被授权门禁拦下（撤销 / 到期 → 原因，否则
+ *  null）。黑名单语义——没有会话记录的 IP（本机 / 其他设备）一律放行。 */
+export const authzBlockReason = (sessions, ip, now = Date.now()) => {
+  if (typeof ip !== 'string' || ip === '' || !Array.isArray(sessions)) return null
+  for (const entry of sessions) {
+    if (entry.ip !== ip) continue
+    if (entry.revoked === true) return 'revoked'
+    if ((Number(entry.expiresAt) || 0) <= now) return 'expired'
+  }
+  return null
+}
+
+/** 访客来源 IP：转发器覆写的 x-forwarded-for 优先（真实拨号 IP，本转发
+ *  器是唯一写入方、覆写而非追加，访客伪造的头到此被纠正）；本机直连回
+ *  环的请求没有该头，回退 socket 地址。 */
+export function clientIpOf(req) {
+  const xff = req.headers?.['x-forwarded-for']
+  if (typeof xff === 'string' && xff.trim() !== '') {
+    return normalizeLocalAddress(xff.split(',')[0].trim()) ?? 'unknown'
+  }
+  return normalizeLocalAddress(req.socket?.remoteAddress) ?? 'unknown'
+}
+
+function readAuthz() {
+  const loaded = readState() ?? {}
+  return {
+    codes: sanitizeAuthzCodes(loaded.authzCodes) ?? [],
+    sessions: sanitizeAuthzSessions(loaded.authzSessions) ?? [],
+  }
+}
+
+function writeAuthz(next) {
+  writeStateField('authzCodes', next.codes)
+  writeStateField('authzSessions', next.sessions)
+}
+
+/** 手机友好页的公共骨架（自包含内联样式、零外部资源、深浅色自适应、
+ *  不回显任何请求细节——与 mobileEntryRejectionHtml 同一家族）。 */
+const authzPageShell = (glyph, title, bodyHtml) => `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${title}</title>
+<style>
+:root { color-scheme: light dark }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #f6f7f8; color: #1f2329; }
+@media (prefers-color-scheme: dark) { body { background: #16181c; color: #e8eaed } }
+.card { max-width: 420px; padding: 28px 24px; text-align: center; line-height: 1.7 }
+.glyph { font-size: 44px } h1 { font-size: 19px; margin: 10px 0 8px } p { font-size: 14px; margin: 6px 0; opacity: .85 }
+.hint { font-size: 12.5px; opacity: .6 }
+.spin { display: inline-block; width: 34px; height: 34px; margin-top: 4px; border-radius: 50%;
+  border: 3px solid rgba(128,128,128,.25); border-top-color: currentColor; animation: sp 1s linear infinite }
+@keyframes sp { to { transform: rotate(360deg) } }
+</style></head><body><div class="card">
+<div class="glyph">${glyph}</div><h1>${title}</h1>
+${bodyHtml}
+</div></body></html>`
+
+/** 等待页（访客打开授权链接后看到）：2 秒轮询，批准即整页跳转。 */
+export const authzWaitingHtml = (code) => {
+  const safeCode = /^[A-Za-z0-9_-]{6,16}$/.test(code) ? code : ''
+  return authzPageShell('⏳', '等待对方确认', `
+<p>已向对方发送接入请求。</p>
+<p>请在对方的电脑上打开「连接中心 → 授权接入」，点击 <b>接受</b>。</p>
+<div class="spin"></div>
+<p class="hint" id="tip">10 分钟内有效，确认后本页会自动进入…</p>
+<script>
+(() => {
+  const code = ${JSON.stringify(safeCode)}
+  const tip = document.getElementById('tip')
+  if (code === '') { tip.textContent = '授权码无效，请让对方重新生成链接'; return }
+  const stop = (text) => { tip.textContent = text; throw new Error('stop') }
+  const poll = () => fetch('/titlebar-tools/authz-poll?code=' + encodeURIComponent(code), { cache: 'no-store' })
+    .then((r) => r.json()).then((d) => {
+      if (d.status === 'approved' && typeof d.url === 'string' && d.url.startsWith('/?')) { location.replace(d.url); return }
+      if (d.status === 'denied') stop('对方拒绝了这次接入请求')
+      if (d.status === 'expired' || d.status === 'gone') stop('授权码已失效，请让对方重新生成一条')
+      setTimeout(poll, 2000)
+    })
+    .catch((error) => { if (error.message === 'stop') return; setTimeout(poll, 3000) })
+  poll()
+})()
+</script>`)
+}
+
+/** 门禁拦截页（转发器 403 时回给访客）。 */
+export const authzBlockedHtml = (reason) => reason === 'expired'
+  ? authzPageShell('⌛', '本次授权已到期', '<p>临时接入时长已用完，访问已自动关闭。</p><p class="hint">如需继续访问，请让对方重新生成一条授权链接。</p>')
+  : authzPageShell('🚫', '对方已断开本次授权', '<p>本机的授权接入已被对方手动断开。</p><p class="hint">如需再次访问，请让对方重新生成一条授权链接。</p>')
+
+/** 门禁工厂：转发器每请求/每升级回调 isBlocked（读最新会话状态）；
+ *  track 登记 WS 长连 socket，撤销时 destroyIp 立即掐断该访客全部活连。 */
+function createAuthzGate() {
+  const liveSockets = new Map()
+  return {
+    isBlocked(ip) { return authzBlockReason(readAuthz().sessions, ip) },
+    track(ip, socket) {
+      let set = liveSockets.get(ip)
+      if (set === undefined) { set = new Set(); liveSockets.set(ip, set) }
+      set.add(socket)
+      const drop = () => {
+        set.delete(socket)
+        if (set.size === 0) liveSockets.delete(ip)
+      }
+      socket.once('close', drop)
+      socket.once('error', drop)
+    },
+    destroyIp(ip) {
+      const set = liveSockets.get(ip)
+      if (set === undefined) return
+      for (const socket of set) {
+        try { socket.destroy() } catch { /* 对端已断开 */ }
+      }
+      liveSockets.delete(ip)
+    },
+  }
+}
+
 export function apply(ctx) {
   const targetPort = ctx.webServer.port
+  /* 授权接入门禁：撤销 / 到期的访客 IP 在转发器门口 403，活 WS 即断。 */
+  const authzGate = createAuthzGate()
 
   /* 为每个可解析的网络建立转发（宿主启动即监听，手机可随时直连）。 */
   for (const net of Object.values(resolveNetworks())) {
-    if (net.ip !== undefined) ensureForwarder(net.ip, net.port, targetPort)
+    if (net.ip !== undefined) ensureForwarder(net.ip, net.port, targetPort, authzGate)
   }
   ctx.effect(() => () => {
     for (const server of forwarders.values()) server.close()
@@ -762,7 +1000,95 @@ export function apply(ctx) {
         sendJson(200, { ok: true, devices: next.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
         return
       }
-      const server = ensureForwarder(net.ip, net.port, targetPort)
+      /* 授权接入（临时访客批准制）：生成一次性授权码 → 访客打开等待页 →
+         本机接受后放行；转发器 IP 门禁执行随时中断（见文件头注）。 */
+      if (query.get('action') === 'authz-new') {
+        const state = readAuthz()
+        const now = Date.now()
+        const entry = {
+          id: 'auth-' + randomBytes(6).toString('base64url'),
+          code: makeAuthzCode(),
+          status: 'pending',
+          createdAt: now,
+          expiresAt: now + AUTHZ_CODE_TTL_MS,
+          released: false,
+          ip: '',
+          ua: '',
+        }
+        state.codes.push(entry)
+        writeAuthz({ codes: state.codes.slice(-AUTHZ_MAX_CODES), sessions: state.sessions })
+        sendJson(200, {
+          code: entry.code,
+          expiresAt: entry.expiresAt,
+          url: baseUrl + '/titlebar-tools/authz-entry?code=' + entry.code + deepLink,
+          codes: state.codes.slice(-AUTHZ_MAX_CODES),
+          sessions: state.sessions,
+        })
+        return
+      }
+      if (query.get('action') === 'authz-list') {
+        const state = readAuthz()
+        sendJson(200, { codes: state.codes, sessions: state.sessions })
+        return
+      }
+      if (query.get('action') === 'authz-approve') {
+        const id = query.get('id') ?? ''
+        const state = readAuthz()
+        const entry = state.codes.find((item) => item.id === id)
+        if (entry === undefined || authzCodeState(entry) !== 'pending') {
+          sendJson(400, { error: '没有这条待审批请求（可能已过期或已处理）' })
+          return
+        }
+        if (entry.ip === '') { sendJson(400, { error: '对方还没打开链接——等 TA 打开后再接受' }); return }
+        const now = Date.now()
+        entry.status = 'approved'
+        const session = {
+          id: 'ses-' + randomBytes(6).toString('base64url'),
+          ip: entry.ip,
+          ua: entry.ua,
+          approvedAt: now,
+          expiresAt: now + AUTHZ_SESSION_TTL_MS,
+          revoked: false,
+        }
+        state.sessions.push(session)
+        writeAuthz({ codes: state.codes, sessions: state.sessions.slice(-AUTHZ_MAX_SESSIONS) })
+        sendJson(200, { ok: true, codes: state.codes, sessions: state.sessions })
+        return
+      }
+      if (query.get('action') === 'authz-deny') {
+        const id = query.get('id') ?? ''
+        const state = readAuthz()
+        const entry = state.codes.find((item) => item.id === id)
+        if (entry === undefined || authzCodeState(entry) !== 'pending') {
+          sendJson(400, { error: '没有这条待审批请求（可能已过期或已处理）' })
+          return
+        }
+        entry.status = 'denied'
+        writeAuthz(state)
+        sendJson(200, { ok: true, codes: state.codes, sessions: state.sessions })
+        return
+      }
+      if (query.get('action') === 'authz-cancel') {
+        const id = query.get('id') ?? ''
+        const state = readAuthz()
+        const next = state.codes.filter((item) => item.id !== id)
+        if (next.length === state.codes.length) { sendJson(400, { error: '没有这条授权码（可能已作废）' }); return }
+        writeAuthz({ codes: next, sessions: state.sessions })
+        sendJson(200, { ok: true, codes: next, sessions: state.sessions })
+        return
+      }
+      if (query.get('action') === 'authz-revoke') {
+        const sid = query.get('sid') ?? ''
+        const state = readAuthz()
+        const session = state.sessions.find((item) => item.id === sid)
+        if (session === undefined) { sendJson(400, { error: '没有这条授权会话（可能已断开）' }); return }
+        session.revoked = true
+        writeAuthz(state)
+        authzGate.destroyIp(session.ip) /* 立即掐断该访客全部活 WS */
+        sendJson(200, { ok: true, sessions: state.sessions })
+        return
+      }
+      const server = ensureForwarder(net.ip, net.port, targetPort, authzGate)
       if (!await whenListening(server)) {
         sendJson(503, { error: net.ip + ':' + String(net.port) + ' 监听失败（端口被占用或网络刚变化），请重试' })
         return
@@ -784,7 +1110,17 @@ export function apply(ctx) {
             return
           }
           const qr = qrcode(0, 'M')
-          qr.addData(query.get('mode') === 'stable' ? stableUrl : url)
+          if (query.get('mode') === 'authz') {
+            /* 授权链接二维码：data 指向免认证等待页（对方扫码即敲门）。 */
+            const authzCode = query.get('code') ?? ''
+            if (!/^[A-Za-z0-9_-]{6,16}$/.test(authzCode)) {
+              sendJson(400, { error: '授权码无效' })
+              return
+            }
+            qr.addData(baseUrl + '/titlebar-tools/authz-entry?code=' + authzCode + deepLink)
+          } else {
+            qr.addData(query.get('mode') === 'stable' ? stableUrl : url)
+          }
           qr.make()
           const svg = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
           res.statusCode = 200
@@ -811,7 +1147,7 @@ export function apply(ctx) {
     path: '/titlebar-tools/mobile-entry',
     handler: (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; res.end(); return }
-      const clientIp = normalizeLocalAddress(req.socket?.remoteAddress) ?? 'unknown'
+      const clientIp = clientIpOf(req) /* 转发器覆写的 XFF 优先 = 真实拨号 IP */
       const gate = mobileEntryLimiter.isBlocked(clientIp)
       if (gate.blocked) {
         res.statusCode = 429
@@ -863,6 +1199,84 @@ export function apply(ctx) {
       res.end()
     },
   }), 'titlebar-tools: GET /titlebar-tools/mobile-entry')
+
+  /* 路由 2.6/2.7：授权接入入口 + 轮询（免认证——授权码即敲门砖，同一
+     风格的按 IP 失败限流防枚举）。入口页登记访客 ip/ua 供审批展示；
+     轮询在批准时「放行一次」：回当次进程 token 的相对地址（同源跳转，
+     cookie 落在访客实际拨的转发器 authority 上，与直接扫 token 码一致）。
+     一次性：approved 释放后轮询即报 expired，防止 url 被反复取走。 */
+  const authzLimiter = createRateLimiter()
+  const authzRejectPage = (res, status, html) => {
+    res.statusCode = status
+    res.setHeader('content-type', 'text/html; charset=utf-8')
+    res.setHeader('cache-control', 'no-store')
+    res.end(html)
+  }
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/authz-entry',
+    handler: (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; res.end(); return }
+      const clientIp = clientIpOf(req)
+      const gate = authzLimiter.isBlocked(clientIp)
+      if (gate.blocked) {
+        authzRejectPage(res, 429, mobileEntryRejectionHtml('blocked', gate.retryAfterSec))
+        return
+      }
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      const code = query.get('code') ?? ''
+      const state = readAuthz()
+      const entry = state.codes.find((item) => item.code === code)
+      if (entry === undefined || authzCodeState(entry) === 'expired') {
+        authzLimiter.recordFailure(clientIp)
+        authzRejectPage(res, 403, authzPageShell('🔗', '授权链接无效', '<p>链接可能已过期、已作废，或复制时缺了一截。</p><p class="hint">请让对方重新生成一条授权链接。</p>'))
+        return
+      }
+      /* 登记访客 ip / ua（首次为准）：本机审批卡片展示「谁在敲门」。 */
+      if (entry.ip === '' && clientIp !== 'unknown') entry.ip = clientIp
+      if (entry.ua === '') entry.ua = trimAuthzUa(req.headers['user-agent'])
+      writeAuthz(state)
+      authzLimiter.reset(clientIp)
+      authzRejectPage(res, 200, authzWaitingHtml(code))
+    },
+  }), 'titlebar-tools: GET /titlebar-tools/authz-entry')
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/authz-poll',
+    handler: (req, res) => {
+      if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+      const clientIp = clientIpOf(req)
+      const gate = authzLimiter.isBlocked(clientIp)
+      if (gate.blocked) {
+        sendJson(429, { error: '尝试太频繁，请 ' + gate.retryAfterSec + ' 秒后再试' })
+        return
+      }
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      const code = query.get('code') ?? ''
+      const state = readAuthz()
+      const entry = state.codes.find((item) => item.code === code)
+      const kind = authzCodeState(entry)
+      if (entry === undefined || kind === 'expired') {
+        authzLimiter.recordFailure(clientIp)
+        sendJson(200, { status: 'expired' })
+        return
+      }
+      if (entry.ip === '' && clientIp !== 'unknown') entry.ip = clientIp
+      if (kind === 'pending') { writeAuthz(state); sendJson(200, { status: 'pending' }); return }
+      if (kind === 'denied') { sendJson(200, { status: 'denied' }); return }
+      /* approved：一次性放行——回当次进程 token 的相对地址，页面整页跳
+         转，正常走 ?token= 认证并签发 cookie。 */
+      if (entry.released === true) { sendJson(200, { status: 'expired' }); return }
+      entry.released = true
+      writeAuthz(state)
+      let url = '/'
+      try {
+        const parsed = new URL(ctx.connection.authenticatedUrl('http://localhost'))
+        url = parsed.pathname + parsed.search
+      } catch { /* 保底 '/'：页面停留在等待态，不会误跳 */ }
+      sendJson(200, { status: 'approved', url })
+    },
+  }), 'titlebar-tools: GET /titlebar-tools/authz-poll')
 
   /* 路由 3  GET /titlebar-tools/manifest.webmanifest[?start=<站内路径>]
      PWA 安装清单。客户端半在浏览器/PWA 模式下动态注入 <link rel="manifest">，

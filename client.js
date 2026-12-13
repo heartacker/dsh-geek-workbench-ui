@@ -833,6 +833,7 @@
             '    <div class="row">',
             '      <button type="button" class="copy">复制链接</button>',
             '      <button type="button" class="open">浏览器打开</button>',
+            '      <button type="button" class="authzbtn">授权接入</button>',
             '      <button type="button" class="reset" hidden>重置全部</button>',
             '    </div>',
             '  </div>',
@@ -841,6 +842,8 @@
             '    <div class="devices" hidden></div>',
             '  </div>',
             '</div>',
+            /* 授权接入（临时访客批准制）：一次性码 + 等待审批 + 随时断开。 */
+            '<div class="authz" hidden></div>',
           ].join('')
           const shareNets = connectPanel.querySelector('.chead .nets')
           const shareTitle = sharePanel.querySelector('.title')
@@ -990,6 +993,200 @@
               showToast('吊销失败：' + String(error?.message ?? error))
             }
           }
+          /* ── 授权接入（临时访客批准制）────────────────────────────────
+             生成一次性授权码 → 访客打开等待页（转发器登记真实 ip/ua）→
+             本机【接受】后对方页面自动进入（默认 4 小时）→ 随时可【断开】
+             （转发器 IP 门禁立即掐断 HTTP 与活 WebSocket）。 */
+          const shareAuthz = sharePanel.querySelector('.authz')
+          const authzBtn = sharePanel.querySelector('.authzbtn')
+          let authzData = null
+          let authzOpen = false
+          const authzSeenPending = new Set()
+          const authzStateOf = (entry, now = Date.now()) => {
+            if (entry === null || typeof entry !== 'object') return 'expired'
+            if ((Number(entry.expiresAt) || 0) <= now) return 'expired'
+            return entry.status === 'approved' ? 'approved'
+              : entry.status === 'denied' ? 'denied' : 'pending'
+          }
+          const uaBrief = (ua) => {
+            const text = typeof ua === 'string' ? ua : ''
+            const os = /iPhone/.test(text) ? 'iPhone' : /iPad/.test(text) ? 'iPad' : /Android/.test(text) ? 'Android'
+              : /Windows/.test(text) ? 'Windows' : /Mac OS/.test(text) ? 'Mac' : /Linux/.test(text) ? 'Linux' : '设备'
+            const browser = /Edg\//.test(text) ? 'Edge' : /Chrome\//.test(text) ? 'Chrome'
+              : /Firefox\//.test(text) ? 'Firefox' : /Safari\//.test(text) ? 'Safari' : ''
+            return browser === '' ? os : os + ' · ' + browser
+          }
+          const authzRequest = async (params) => {
+            const response = await fetch(shareQuery(params), { cache: 'no-store' })
+            const data = await response.json().catch(() => ({}))
+            if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
+            return data
+          }
+          const authzAction = async (params, okToast) => {
+            try {
+              const data = await authzRequest(params)
+              authzData = {
+                codes: Array.isArray(data.codes) ? data.codes : (authzData?.codes ?? []),
+                sessions: Array.isArray(data.sessions) ? data.sessions : (authzData?.sessions ?? []),
+              }
+              renderAuthz()
+              if (typeof okToast === 'string') showToast(okToast)
+            } catch (error) {
+              showToast('授权操作失败：' + String(error?.message ?? error))
+            }
+          }
+          const renderAuthz = () => {
+            shareAuthz.hidden = !authzOpen
+            if (!authzOpen) return
+            shareAuthz.replaceChildren()
+            const codes = Array.isArray(authzData?.codes) ? authzData.codes : []
+            const sessions = Array.isArray(authzData?.sessions) ? authzData.sessions : []
+            const now = Date.now()
+            const head = document.createElement('div')
+            head.className = 'ahead'
+            head.innerHTML = '<span>授权接入 · 临时访客</span><button type="button" class="aclose">收起</button>'
+            head.querySelector('.aclose').onclick = () => { authzOpen = false; renderAuthz() }
+            shareAuthz.appendChild(head)
+            const note = document.createElement('div')
+            note.className = 'anote'
+            note.textContent = '生成一次性授权码给访客——TA 打开链接后需你点「接受」才能进入；接受后随时可「断开」。'
+            shareAuthz.appendChild(note)
+            const pendingCodes = codes.filter((item) => authzStateOf(item, now) === 'pending')
+            const active = pendingCodes.length > 0 ? pendingCodes[pendingCodes.length - 1] : null
+            const shareBase = shareData !== null && typeof shareData.ip === 'string'
+              ? 'http://' + shareData.ip + ':' + String(shareData.port ?? '')
+              : location.origin
+            if (active === null) {
+              const gen = document.createElement('button')
+              gen.type = 'button'
+              gen.className = 'agen'
+              gen.textContent = '生成授权链接'
+              gen.onclick = () => { void authzAction({ action: 'authz-new' }, '已生成——把链接 / 二维码给对方，TA 打开后你在这里点「接受」') }
+              shareAuthz.appendChild(gen)
+            } else {
+              const box = document.createElement('div')
+              box.className = 'acode'
+              const num = document.createElement('div')
+              num.className = 'acode-num'
+              num.textContent = active.code
+              const left = Math.max(0, Math.round((Number(active.expiresAt) - now) / 1000))
+              const meta = document.createElement('div')
+              meta.className = 'acode-meta'
+              meta.textContent = '剩余 ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' · 对方未打开前可作废'
+              const ops = document.createElement('div')
+              ops.className = 'aops'
+              const copyBtn = document.createElement('button')
+              copyBtn.type = 'button'
+              copyBtn.textContent = '复制链接'
+              copyBtn.onclick = async () => {
+                if (await copyShareUrl(shareBase + '/titlebar-tools/authz-entry?code=' + active.code)) {
+                  copyBtn.textContent = '已复制 ✓'
+                  window.setTimeout(() => { copyBtn.textContent = '复制链接' }, 1500)
+                }
+              }
+              const cancelBtn = document.createElement('button')
+              cancelBtn.type = 'button'
+              cancelBtn.textContent = '作废'
+              cancelBtn.onclick = () => { void authzAction({ action: 'authz-cancel', id: active.id }, '已作废——旧链接即刻失效') }
+              ops.append(copyBtn, cancelBtn)
+              const qr = document.createElement('img')
+              qr.className = 'aqr'
+              qr.alt = '授权二维码'
+              qr.src = shareQuery({ network: shareNetwork, format: 'qr', mode: 'authz', code: active.code })
+              box.append(num, meta, ops, qr)
+              shareAuthz.appendChild(box)
+            }
+            const knocks = pendingCodes.filter((item) => typeof item.ip === 'string' && item.ip !== '')
+            if (knocks.length > 0) {
+              const title = document.createElement('div')
+              title.className = 'alist-t'
+              title.textContent = '等待确认'
+              shareAuthz.appendChild(title)
+              for (const item of knocks) {
+                const row = document.createElement('div')
+                row.className = 'arow knock'
+                row.innerHTML = '<div class="ameta"><span class="aip"></span><span class="asub"></span></div>'
+                row.querySelector('.aip').textContent = item.ip
+                row.querySelector('.asub').textContent = uaBrief(item.ua) + ' · ' + relTime(Number(item.createdAt) || 0).replace('使用', '请求')
+                const opsEl = document.createElement('div')
+                opsEl.className = 'aops'
+                const yes = document.createElement('button')
+                yes.type = 'button'
+                yes.className = 'aok'
+                yes.textContent = '接受'
+                yes.onclick = () => { void authzAction({ action: 'authz-approve', id: item.id }, '已接受——对方页面将自动进入（默认 4 小时，可随时断开）') }
+                const no = document.createElement('button')
+                no.type = 'button'
+                no.textContent = '拒绝'
+                no.onclick = () => { void authzAction({ action: 'authz-deny', id: item.id }, '已拒绝——对方页面会显示被拒绝') }
+                opsEl.append(yes, no)
+                row.appendChild(opsEl)
+                shareAuthz.appendChild(row)
+              }
+            }
+            if (sessions.length > 0) {
+              const title = document.createElement('div')
+              title.className = 'alist-t'
+              title.textContent = '已授权访客'
+              shareAuthz.appendChild(title)
+              for (const session of sessions.slice().reverse()) {
+                const expired = (Number(session.expiresAt) || 0) <= now
+                const row = document.createElement('div')
+                row.className = 'arow' + (session.revoked === true || expired ? ' off' : '')
+                row.innerHTML = '<div class="ameta"><span class="aip"></span><span class="asub"></span></div>'
+                row.querySelector('.aip').textContent = session.ip
+                const leftMin = Math.max(0, Math.round((Number(session.expiresAt) - now) / 60000))
+                row.querySelector('.asub').textContent = uaBrief(session.ua) + ' · '
+                  + (session.revoked === true ? '已断开' : expired ? '已到期' : '剩 ' + String(leftMin) + ' 分钟')
+                if (session.revoked !== true && !expired) {
+                  const opsEl = document.createElement('div')
+                  opsEl.className = 'aops'
+                  const bye = document.createElement('button')
+                  bye.type = 'button'
+                  bye.className = 'abye'
+                  bye.textContent = '断开'
+                  bye.onclick = () => { void authzAction({ action: 'authz-revoke', sid: session.id }, '已断开——对方访问立即失效') }
+                  opsEl.appendChild(bye)
+                  row.appendChild(opsEl)
+                }
+                shareAuthz.appendChild(row)
+              }
+            }
+          }
+          const authzPoll = async () => {
+            try {
+              const data = await authzRequest({ action: 'authz-list' })
+              authzData = {
+                codes: Array.isArray(data.codes) ? data.codes : [],
+                sessions: Array.isArray(data.sessions) ? data.sessions : [],
+              }
+              const now = Date.now()
+              const knocks = authzData.codes.filter((item) => authzStateOf(item, now) === 'pending'
+                && typeof item.ip === 'string' && item.ip !== '')
+              for (const item of knocks) {
+                if (!authzSeenPending.has(item.id)) {
+                  authzSeenPending.add(item.id)
+                  showToast('有访客在请求授权接入（' + item.ip + '）——打开连接中心处理')
+                }
+              }
+              connectButton.dataset.authz = knocks.length > 0 ? String(knocks.length) : ''
+              if (authzOpen) renderAuthz()
+            } catch { /* 静默：下一轮再试 */ }
+          }
+          authzBtn.onclick = () => {
+            authzOpen = !authzOpen
+            if (authzOpen) void authzPoll()
+            else renderAuthz()
+          }
+          /* 面板展开时 2.5 秒细轮询（倒计时 / 新敲门即时呈现）；收起时
+             8 秒低频轮询只管 🌐 角标与敲门 toast。页面不可见时都不打扰。 */
+          window.setInterval(() => {
+            if (authzOpen && document.visibilityState === 'visible') void authzPoll()
+          }, 2500)
+          window.setInterval(() => {
+            if (!authzOpen && document.visibilityState === 'visible') void authzPoll()
+          }, 8000)
+          void authzPoll()
           const renderShare = () => {
             if (shareData === null) return
             const wantStable = shareMode === 'stable'
