@@ -23,7 +23,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  apply, extractToken, normalizeBaseUrl, normalizeServerEntry, preflightTargetUrl,
+  apply, exchangeEntryToken, extractToken, normalizeBaseUrl, normalizeServerEntry, preflightTargetUrl,
   preflightUrl, readServerState, resolveStoredToken, STATE_FILE, tokenPreview, writeServerState,
 } from '../serverswitch.js'
 
@@ -342,6 +342,51 @@ try {
   /* 还原用户清单：原有则写回，原本没有则清掉测试产物。 */
   if (hadFile) writeFileSync(STATE_FILE, backup, 'utf8')
   else { try { rmSync(STATE_FILE, { force: true }) } catch { /* 忽略 */ } }
+}
+
+/* ── 9. exchangeEntryToken：跳板换 token 只走一跳 ───────────────────
+   v1.28.1 前切走用 fetch redirect:'follow' 跟到底——对方认证在 /?token=…
+   上还会自己 303 './' 一跳（查询参数丢弃），response.url 丢了 token 被
+   误判「钥匙被拒」：预检 ✓ 一点切换就 ✗。回归：302 的相对 Location 必须按
+   跳板地址解析成带 token 的绝对地址；403 / 429 单独文案。 */
+{
+  const KEY = 'k'.repeat(43)
+  /* 模拟完整链路：跳板 302（相对 Location）→ /?token=… 303 './' → 200。 */
+  const chain = createServer((req, res) => {
+    const u = String(req.url ?? '')
+    if (u.startsWith('/titlebar-tools/mobile-entry?key=')) {
+      res.statusCode = 302
+      res.setHeader('location', '/?token=' + 't'.repeat(43))
+      res.end()
+    } else if (u.startsWith('/?token=')) {
+      res.statusCode = 303
+      res.setHeader('location', './')
+      res.end()
+    } else { res.statusCode = 200; res.end('app') }
+  })
+  await listen(chain, '127.0.0.1', 0)
+  const base = 'http://127.0.0.1:' + String(chain.address().port)
+  const good = await exchangeEntryToken(base + '/titlebar-tools/mobile-entry?key=' + KEY)
+  assert.ok(good.url !== undefined, '302 → 解析出带 token 的地址')
+  assert.equal(
+    good.url,
+    base + '/?token=' + 't'.repeat(43),
+    '相对 Location 按跳板地址解析，绝不能跟到 303 之后的裸 /',
+  )
+  await close(chain)
+
+  const reject = createServer((req, res) => { res.statusCode = 403; res.end() })
+  await listen(reject, '127.0.0.1', 0)
+  const bad = await exchangeEntryToken('http://127.0.0.1:' + String(reject.address().port) + '/titlebar-tools/mobile-entry?key=' + KEY)
+  assert.match(bad.error, /稳定钥匙被对方拒绝/, '403 → 钥匙被拒文案')
+  await close(reject)
+
+  const limited = createServer((req, res) => { res.statusCode = 429; res.end() })
+  await listen(limited, '127.0.0.1', 0)
+  const rate = await exchangeEntryToken('http://127.0.0.1:' + String(limited.address().port) + '/titlebar-tools/mobile-entry?key=' + KEY)
+  assert.match(rate.error, /限流锁定/, '429 → 限流文案')
+  await close(limited)
+  console.log('ok  exchangeEntryToken（一跳换 token / 403 / 429）')
 }
 
 console.log('serverswitch: all tests passed')

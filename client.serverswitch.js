@@ -1748,6 +1748,13 @@
       const lbl = document.createElement('span')
       lbl.className = 'lbl'
       lbl.textContent = server.label
+      /* 行首类型 icon：📄 日志 / 🏠 本机 / ⭐ 稳定收藏 / 🔑 手动 key / 🔒 无 key。 */
+      const ico = document.createElement('span')
+      ico.className = 'ico'
+      ico.textContent = server.tokenSource?.type === 'logfile' ? '📄'
+        : server.tokenSource?.type === 'host' ? '🏠'
+          : server.tokenSource?.kind === 'entry' && server.hasToken === true ? '⭐'
+            : server.hasToken === true ? '🔑' : '🔒'
       const addr = document.createElement('span')
       addr.className = 'addr'
       const host = parseHttpUrl(server.url)?.host ?? server.url
@@ -1758,7 +1765,7 @@
         : server.tokenSource?.type === 'host' ? 'host'
           : server.tokenSource?.kind === 'entry' && server.hasToken === true ? '⭐'
             : server.hasToken === true ? 'key' : L('无key', 'no key')
-      src.title = server.tokenSource?.type === 'logfile'
+      const srcTitle = server.tokenSource?.type === 'logfile'
         ? L('token 取自本机日志文件', 'Token read from a local log file')
         : server.tokenSource?.type === 'host'
           ? L('本宿主进程 token（自动）', 'This host\'s process token (automatic)')
@@ -1767,11 +1774,13 @@
             : server.hasToken === true
               ? L('手动保存的 key', 'Manually saved key')
               : L('尚未保存 key', 'No key saved yet')
+      src.title = srcTitle
+      ico.title = srcTitle
       const badge = document.createElement('span')
       badge.className = 'badge'
       badge.dataset.state = 'wait'
       badge.textContent = '…'
-      main.append(lbl, addr, src, badge)
+      main.append(ico, lbl, addr, src, badge)
       main.addEventListener('click', () => { void attemptSwitch(server, item) })
       rowEl.appendChild(main)
       if (server.builtin !== true) {

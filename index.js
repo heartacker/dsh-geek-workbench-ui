@@ -39,9 +39,11 @@
  *
  * 路由 2.5  GET /titlebar-tools/mobile-entry?key=<稳定钥匙>
  *   稳定收藏跳板：进程 token 重启即换，手机收藏本链接即可跨重启免重扫。
- *   钥匙持久化于同一配置文件（mobileKeys 键：每设备一条
+ *   钥匙持久化于同一配置文件（每设备一条
  *   { id, label, key, createdAt, lastUsedAt, lastIp }，上限 16 台，旧版
- *   单钥匙 mobileKey 首读原地迁移），逐把恒时比较；命中即节流记账
+ *   单钥匙 mobileKey 首读原地迁移）：桌面壳下以 safeStorage 密文存
+ *   mobileKeysEnc 键（非 Electron 宿主退回明文 + 0o600），逐把恒时比较。
+ *   闲置 30 天自动失效（每次成功使用自动续期）。命中即节流记账
  *   lastUsedAt / lastIp（同设备同 IP 60 秒至多落盘一次）并 302 到
  *   「当时」的 token 地址——location 用相对路径，手机
  *   浏览器按自己拨打的转发器地址解析，Host 栅栏 / cookie audience 与
@@ -59,10 +61,29 @@ import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
 import { homedir, networkInterfaces } from 'node:os'
 import { dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
 import qrcode from './qrcode-vendor.cjs'
 import { apply as applyServerSwitcher } from './serverswitch.js'
 
 export const inject = ['webServer', 'connection', 'webApp']
+
+/* ── 静态加密探测：桌面壳（Electron 主进程）下用 safeStorage（Windows
+   DPAPI / macOS 钥匙串 / libsecret）加密设备钥匙落盘；非 Electron 宿主
+   （web / headless 实例）拿不到该 API，自动退回明文 + 0o600 文件权限。
+   require('electron') 在纯 node 进程返回的是可执行文件路径（字符串），
+   借此与真 Electron 环境（对象）区分。 ── */
+const nodeRequire = createRequire(import.meta.url)
+let safeStorageApi = null
+try {
+  const electronModule = nodeRequire('electron')
+  if (electronModule !== null && typeof electronModule === 'object'
+    && typeof electronModule.safeStorage?.encryptString === 'function') {
+    safeStorageApi = electronModule.safeStorage
+  }
+} catch { /* 非 Electron 宿主：明文落盘 */ }
+const keyEncryptionAvailable = () => {
+  try { return safeStorageApi !== null && safeStorageApi.isEncryptionAvailable() === true } catch { return false }
+}
 
 /** 白名单化片段数组（片段库同步路由用，纯函数供测试）：畸形项丢弃、
     字段截断封顶、上限 500 条——服务端只做事实存储，宁缺毋滥。 */
@@ -204,11 +225,13 @@ function keyMatches(provided, expected) {
   return timingSafeEqual(a, b)
 }
 
-/** 只改一个字段、保留其余配置（networks / port 等）原样写回（仅属主可读写）。 */
-function writeStateField(field, value) {
+/** 只改一个字段、保留其余配置（networks / port 等）原样写回（仅属主可读写）；
+ *  removeFields = 顺带删除的字段（加密迁移时清除明文钥匙字段用）。 */
+function writeStateField(field, value, removeFields = []) {
   let loaded = {}
   try { loaded = readState() ?? {} } catch { loaded = {} }
   loaded[field] = value
+  for (const stale of removeFields) delete loaded[stale]
   try {
     mkdirSync(dirname(STATE_FILE), { recursive: true })
     writeFileSync(STATE_FILE, JSON.stringify(loaded, null, 2), { encoding: 'utf8', mode: 0o600 })
@@ -297,16 +320,52 @@ export const sanitizeMobileKeys = (value) => {
  *  mobileKey 首读原地迁移为一台设备（旧字段保留不动——降级回旧版插件
  *  时原钥匙仍可用）；全无则空数组——首把钥匙由面板「添加设备」显式
  *  创建，不再隐式生成（吊销到零台 = 全部收藏链接失效，语义诚实）。 */
+
+/** 设备钥匙闲置有效期：每次成功使用自动续期（跳板命中即刷 lastUsedAt）；
+ *  闲置满 30 天自动失效——常用设备无感，废弃收藏不再永久悬着。 */
+export const MOBILE_KEY_IDLE_MS = 30 * 24 * 60 * 60 * 1000
+
+/** 纯函数供测试：失效时刻 = max(createdAt, lastUsedAt) + 闲置期
+ *  （从未用过的钥匙按创建时刻起算）。 */
+export const mobileKeyExpiresAt = (entry) =>
+  Math.max(Number(entry?.createdAt) || 0, Number(entry?.lastUsedAt) || 0) + MOBILE_KEY_IDLE_MS
+
+/** 纯函数供测试：钥匙当下是否已闲置失效。 */
+export const mobileKeyExpired = (entry, now = Date.now()) => mobileKeyExpiresAt(entry) <= now
+
+/** 读设备钥匙（解密感知）：桌面壳下 `mobileKeysEnc`（safeStorage 密文）
+ *  为权威；明文 `mobileKeys` 存在且加密可用时惰性迁移（密文落盘并清除
+ *  明文字段——包括旧单钥匙 `mobileKey`，否则加密形同虚设）；解密失败
+ *  （换机 / 换 Windows 用户 / 数据损坏）→ 钥匙视为丢失，重新添加即可。 */
 function readMobileKeys() {
-  const loaded = readState()
-  if (Array.isArray(loaded?.mobileKeys)) return sanitizeMobileKeys(loaded.mobileKeys)
-  const legacy = loaded?.mobileKey
+  const loaded = readState() ?? {}
+  if (typeof loaded.mobileKeysEnc === 'string' && loaded.mobileKeysEnc !== '' && keyEncryptionAvailable()) {
+    try {
+      const parsed = JSON.parse(safeStorageApi.decryptString(Buffer.from(loaded.mobileKeysEnc, 'base64')))
+      if (Array.isArray(parsed)) return sanitizeMobileKeys(parsed)
+    } catch { return [] /* 解不开 = 不是这台机器 / 这个用户的密文 */ }
+  }
+  if (Array.isArray(loaded.mobileKeys)) {
+    const keys = sanitizeMobileKeys(loaded.mobileKeys)
+    if (keyEncryptionAvailable() && keys.length > 0) writeMobileKeys(keys) /* 惰性迁移：密文落盘、明文清除 */
+    return keys
+  }
+  const legacy = loaded.mobileKey
   if (typeof legacy === 'string' && /^[A-Za-z0-9_-]{20,}$/.test(legacy)) {
     const migrated = [{ id: 'dev-legacy', label: '原有钥匙', key: legacy, createdAt: Date.now(), lastUsedAt: 0, lastIp: '' }]
-    writeStateField('mobileKeys', migrated)
+    writeMobileKeys(migrated)
     return migrated
   }
   return []
+}
+
+/** 写设备钥匙：桌面壳下密文落盘（并清除明文字段），否则明文（0o600）。 */
+function writeMobileKeys(keys) {
+  if (keyEncryptionAvailable()) {
+    writeStateField('mobileKeysEnc', safeStorageApi.encryptString(JSON.stringify(keys)).toString('base64'), ['mobileKeys', 'mobileKey'])
+  } else {
+    writeStateField('mobileKeys', keys)
+  }
 }
 
 function makeMobileKeyEntry(label) {
@@ -321,10 +380,11 @@ function makeMobileKeyEntry(label) {
 }
 
 /** 设备的对外面（stableUrl 内嵌 key 与旧版 stableUrl 同级暴露；清单接口
- *  不带裸 key 字段）。deepLink = 「在手机打开」后缀（#dsh-open=…）。 */
+ *  不带裸 key 字段）。deepLink = 「在手机打开」后缀（#dsh-open=…）。
+ *  expiresAt = 闲置失效时刻（每次使用自动续期，客户端显示剩余天数）。 */
 const devicePublic = (entry, baseUrl, deepLink = '') => {
   const { id, label, createdAt, lastUsedAt, lastIp, key } = entry
-  return { id, label, createdAt, lastUsedAt, lastIp, stableUrl: baseUrl + stableEntryPath(key) + deepLink }
+  return { id, label, createdAt, lastUsedAt, lastIp, expiresAt: mobileKeyExpiresAt(entry), stableUrl: baseUrl + stableEntryPath(key) + deepLink }
 }
 
 /* 跳板命中的节流记账：同设备同 IP 60 秒内至多落盘一次 lastUsedAt/lastIp。 */
@@ -339,7 +399,7 @@ function touchMobileKey(id, key, ip) {
   if (hit === undefined) return /* 已被吊销 / 重置：不回写 */
   hit.lastUsedAt = now
   hit.lastIp = ip
-  writeStateField('mobileKeys', keys)
+  writeMobileKeys(keys) /* 同时把闲置有效期向前滚 30 天 */
 }
 
 function stableEntryPath(key) {
@@ -357,7 +417,8 @@ export const deepLinkSuffix = (openParam) => {
 }
 
 /** 稳定收藏跳板的拒绝页（手机友好引导，纯函数供测试）。
- *  kind: 'invalid' = 钥匙失效（403）；'blocked' = 失败限流锁定（429）。
+ *  kind: 'invalid' = 钥匙失效（403）；'expired' = 闲置满 30 天自动失效（403）；
+ *  'blocked' = 失败限流锁定（429）。
  *  自包含内联样式、零外部资源；跳板免认证，页面只含固定文案——绝不回显
  *  key / IP 等任何请求细节，也不给「重试」按钮（重试 = 继续撞限流）。 */
 export function mobileEntryRejectionHtml(kind, retryAfterSec) {
@@ -373,12 +434,19 @@ export function mobileEntryRejectionHtml(kind, retryAfterSec) {
       text: '短时间内用错误钥匙访问太多次，这个入口已临时锁定——这是防暴力探测的保护，稍后自动解除。',
       hint: '请 ' + wait + '后再打开此链接。',
     }
-    : {
-      glyph: '🔑',
-      title: '链接已失效',
-      text: '这是一条「稳定收藏」跳转链接，它的钥匙已失效——分享者可能重置了钥匙，或链接在复制时缺了一截。',
-      hint: '向分享者重新扫码 / 复制新链接即可恢复访问。',
-    }
+    : kind === 'expired'
+      ? {
+        glyph: '🗓️',
+        title: '链接已闲置失效',
+        text: '这是一条「稳定收藏」跳转链接，超过 30 天没有使用，已按闲置策略自动失效（每次成功使用会自动续期）。',
+        hint: '向分享者重新生成一条即可恢复访问。',
+      }
+      : {
+        glyph: '🔑',
+        title: '链接已失效',
+        text: '这是一条「稳定收藏」跳转链接，它的钥匙已失效——分享者可能重置了钥匙，或链接在复制时缺了一截。',
+        hint: '向分享者重新扫码 / 复制新链接即可恢复访问。',
+      }
   return '<!doctype html>\n<html lang="zh-CN">\n<head>\n'
     + '<meta charset="utf-8">\n'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -670,7 +738,7 @@ export function apply(ctx) {
       if (query.get('action') === 'rotate') {
         /* 全量重置：所有旧收藏链接即刻作废，另发一把新钥匙。 */
         const fresh = makeMobileKeyEntry('手机 1')
-        writeStateField('mobileKeys', [fresh])
+        writeMobileKeys([fresh])
         keyTouchAt.clear()
         sendJson(200, { key: fresh.key, stableUrl: baseUrl + stableEntryPath(fresh.key) + deepLink, devices: [devicePublic(fresh, baseUrl, deepLink)] })
         return
@@ -680,7 +748,7 @@ export function apply(ctx) {
         if (keys.length >= 16) { sendJson(400, { error: '设备钥匙已达上限（16 台），先吊销不再用的设备' }); return }
         const fresh = makeMobileKeyEntry(query.get('label'))
         keys.push(fresh)
-        writeStateField('mobileKeys', keys)
+        writeMobileKeys(keys)
         sendJson(200, { device: devicePublic(fresh, baseUrl, deepLink), devices: keys.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
         return
       }
@@ -689,7 +757,7 @@ export function apply(ctx) {
         const keys = readMobileKeys()
         const next = keys.filter((entry) => entry.id !== id)
         if (next.length === keys.length) { sendJson(400, { error: '没有这台设备（可能已被吊销）' }); return }
-        writeStateField('mobileKeys', next)
+        writeMobileKeys(next)
         keyTouchAt.delete(id)
         sendJson(200, { ok: true, devices: next.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
         return
@@ -728,7 +796,11 @@ export function apply(ctx) {
         }
         return
       }
-      sendJson(200, { network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl, devices: keys.map((entry) => devicePublic(entry, baseUrl, deepLink)) })
+      sendJson(200, {
+        network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl,
+        secure: keyEncryptionAvailable(), /* 钥匙落盘形态：true = 系统级加密（safeStorage），false = 明文 + 0o600 */
+        devices: keys.map((entry) => devicePublic(entry, baseUrl, deepLink)),
+      })
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-server')
 
@@ -754,6 +826,15 @@ export function apply(ctx) {
       let matched = null
       for (const entry of readMobileKeys()) {
         if (keyMatches(provided, entry.key)) { matched = entry; break }
+      }
+      if (matched !== null && mobileKeyExpired(matched)) {
+        /* 钥匙对但闲置满 30 天：按闲置策略失效。不算失败次数（不是暴力
+           探测），也不续期——重新生成一条即可恢复。 */
+        res.statusCode = 403
+        res.setHeader('content-type', 'text/html; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(mobileEntryRejectionHtml('expired'))
+        return
       }
       if (matched === null) {
         mobileEntryLimiter.recordFailure(clientIp)

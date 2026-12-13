@@ -292,11 +292,10 @@ export function preflightHint(result) {
   }
 }
 
-/**
- * 预检目标 URL：普通 key → /?token=…；稳定收藏 key（kind 'entry'）→ 对方
- * 免认证跳板 /titlebar-tools/mobile-entry?key=…（302 = 钥匙有效，403 = 被
- * 拒 / 已重置）。稳定钥匙绝不能当进程 token 打 /?token=——必得 401，正
- * 是 v1.19.0 起「导入稳定链接 → 面板预检立马 key 失效」的根因。
+/** 预检目标 URL：普通 key → /?token=…；稳定收藏 key（kind 'entry'）→ 对方
+ *  免认证跳板 /titlebar-tools/mobile-entry?key=…（302 = 钥匙有效，403 = 被
+ *  拒 / 已重置）。稳定钥匙绝不能当进程 token 打 /?token=——必得 401，正
+ *  是 v1.19.0 起「导入稳定链接 → 面板预检立马 key 失效」的根因。
  */
 export function preflightTargetUrl(entryUrlText, token, isEntry) {
   const url = new URL(entryUrlText)
@@ -307,6 +306,50 @@ export function preflightTargetUrl(entryUrlText, token, isEntry) {
     url.search = 'token=' + encodeURIComponent(token)
   }
   return url.href
+}
+
+/**
+ * 跳板换 token（稳定收藏切走的取址步骤）：GET 一跳，**只认 3xx 的
+ * Location 头**，相对路径（/?token=…）按跳板地址解析成绝对地址返回。
+ *
+ * 绝不能 fetch redirect:'follow' 跟到底——对方认证在 /?token=… 上还会
+ * 自己再 303 一跳（Location './'，查询参数被丢弃），跟到底 response.url
+ * 就丢了 token，会被误判成「钥匙被拒」：这正是 v1.28.1 前「预检 ✓ 一点
+ * 切换就报稳定钥匙被拒」的根因（预检不跟重定向所以恒 ✓，切换跟了所以
+ * 恒 ✗）。
+ * @returns {Promise<{ url: string } | { error: string }>}
+ */
+export function exchangeEntryToken(urlText, timeoutMs = PREFLIGHT_TIMEOUT_MS) {
+  return new Promise(resolve => {
+    let url
+    try { url = new URL(urlText) } catch { resolve({ error: '跳板地址不合法' }); return }
+    const send = url.protocol === 'https:' ? httpsRequest : httpRequest
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      try { req.destroy() } catch { /* 已结束 */ }
+      resolve(result)
+    }
+    const req = send(url, { method: 'GET', agent: false }, res => {
+      res.resume()
+      const status = res.statusCode ?? 0
+      const location = res.headers.location
+      if (status >= 300 && status < 400 && typeof location === 'string' && location !== '') {
+        try { finish({ url: new URL(location, url).href }) } catch { finish({ error: '跳板返回了无法解析的跳转地址' }) }
+        return
+      }
+      if (status === 401 || status === 403) finish({ error: '稳定钥匙被对方拒绝（可能已重置）——请重新复制稳定收藏链接' })
+      else if (status === 429) finish({ error: '对方跳板限流锁定中——稍等几分钟再点（连续错钥匙触发防暴力探测）' })
+      else finish({ error: '跳板返回异常状态 ' + String(status) })
+    })
+    req.setTimeout(timeoutMs, () => finish({ error: '跳板超时（>5s）——检查对方实例状态' }))
+    req.on('error', error => {
+      const code = typeof error?.code === 'string' ? error.code : String(error?.message ?? error)
+      finish({ error: '跳板不可达：' + code })
+    })
+    req.end()
+  })
 }
 
 /* ───────────────────────── 路由装配 ───────────────────────── */
@@ -379,20 +422,15 @@ async function resolveTargetUrl(ctx, id, file = STATE_FILE) {
   let url
   try { url = new URL(entry.url) } catch { return { error: '服务器地址无效（' + entry.label + '）', reason: 'bad-url', status: 409 } }
   if (entry.tokenSource?.kind === 'entry') {
-    /* 稳定收藏钥匙：先打对方跳板换「当时」的进程 token（302 是相对
-       路径，fetch 跟随后 response.url 即带 token 的目标地址），对方
-       重启也不失效；钥匙被重置则明确报错。 */
+    /* 稳定收藏钥匙：先打对方跳板换「当时」的进程 token（302 的 Location
+       是相对路径，按跳板地址解析出带 token 的目标地址），对方重启也不
+       失效；只走一跳——跟到底会撞上对方认证自己的 303（查询参数丢弃，
+       token 丢失，误判「钥匙被拒」）。 */
     url.pathname = url.pathname.replace(/\/+$/, '') + '/titlebar-tools/mobile-entry'
     url.search = 'key=' + encodeURIComponent(resolved.token)
-    try {
-      const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS) })
-      if (!(response.url ?? '').includes('token=')) {
-        return { error: '稳定钥匙被对方拒绝（可能已重置）——请重新复制稳定收藏链接', reason: 'entry', status: 409 }
-      }
-      return { url: response.url, label: entry.label }
-    } catch (error) {
-      return { error: '稳定钥匙换 token 失败：' + String(error?.message ?? error), reason: 'entry', status: 409 }
-    }
+    const exchange = await exchangeEntryToken(url.href)
+    if (exchange.error !== undefined) return { error: exchange.error, reason: 'entry', status: 409 }
+    return { url: exchange.url, label: entry.label }
   }
   url.search = 'token=' + encodeURIComponent(resolved.token)
   return { url: url.href, label: entry.label }

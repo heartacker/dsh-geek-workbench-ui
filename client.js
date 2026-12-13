@@ -67,7 +67,7 @@
         const tabsLogic = await require.async('./client.tabs.js')
         const outlineMod = await require.async('./client.outline.js')
         const historyMod = await require.async('./client.history.js')
-        const filesFold = await require.async('./client.filesfold.js')
+        const wsFold = await require.async('./client.wsfold.js')
         /* 片段库：composer 工具行内嵌触发（conversation.input.right 槽位，
            模型选择器左边）+ 锚定速选浮层 + 管理模态（原 client.js 平移）。 */
         const snippets = await require.async('./client.snippets.js')
@@ -88,10 +88,10 @@
         }
         /* 边缘滑动手势（mobile-swipe）：与沉浸模块独立，逐次触控即时启停。 */
         gestures.init(ctx, settings)
-        /* 工作区折叠按钮（ws-fold）：官方文件树搜索行尾注入「折叠」钮，
-           代点本面板官方开关收起文件树（免去找预览头部最右端的开关）。
-           纯 DOM 观察 + 设置开关即时启停，全端生效（含手机文件预览）。 */
-        filesFold.init(ctx, settings)
+        /* 工作区折叠按钮（ws-fold）：左栏「工作区」标题行尾注入第 4 钮，
+           一键收起 / 展开下方的工作区树 + 会话列表（官方 data 钩子挂点，
+           状态记忆）。纯 DOM 观察 + 设置开关即时启停，全端生效。 */
+        wsFold.init(ctx, settings)
         /* 输出截断自动继续（auto-continue）：监控官方 max-tokens 通知行，
            空闲且最近无敲键时延迟自动发送「继续」（官方 forge 同款 send
            通路；滞留焦点不算打字，被拦通知保持待决、停手即续）。 */
@@ -206,7 +206,7 @@
           for (const ghost of document.querySelectorAll(
             '.dsh-ctb-bar, .dsh-ctb-tabs, .dsh-ctb-menu, .dsh-ctb-wsmenu, .dsh-ctb-share, '
             + '.dsh-ctb-connect, .dsh-ctb-settings, .dsh-ctb-tabmenu, .dsh-ctb-monitor, .dsh-ctb-outline-rail, '
-            + '.dsh-ctb-outline-panel, .dsh-ss-panel, [data-ctb-files-fold]',
+            + '.dsh-ctb-outline-panel, .dsh-ss-panel, [data-ctb-ws-fold]',
           )) ghost.remove()
           /* 样式注入已上移为全端 effect（titlebar-tools: global styles）。 */
 
@@ -810,6 +810,7 @@
           connectPanel.innerHTML = [
             '<div class="chead">',
             '  <div class="t">连接中心</div>',
+            '  <div class="nets"></div>',
             '  <button type="button" class="x">✕</button>',
             '</div>',
             '<div class="cpane cshare"></div>',
@@ -817,28 +818,31 @@
           ].join('')
           connectPanel.querySelector('.x').title = '关闭'
 
-          /* 手机访问分区：左二维码右信息列的紧凑横排，挂进连接中心上半区。 */
+          /* 手机访问分区：双卡布局——左卡 = 二维码 + 掩码链接 + 操作钮，
+             右卡 = 状态 + 设备清单（稳定模式）；网络 pills 直接展示不折叠。
+             挂进连接中心上半区。 */
           const sharePanel = document.createElement('div')
           sharePanel.className = 'dsh-ctb-share'
           sharePanel.innerHTML = [
-            '<div class="nets"></div>',
             '<div class="modes"></div>',
-            '<div class="body">',
-            '  <div class="qr"><img alt="访问二维码" /></div>',
-            '  <div class="info">',
-            '    <div class="title"></div>',
-            '    <div class="status"></div>',
+            '<div class="title"></div>',
+            '<div class="cards">',
+            '  <div class="qcard">',
+            '    <div class="qr"><img alt="访问二维码" /></div>',
             '    <div class="url"></div>',
             '    <div class="row">',
             '      <button type="button" class="copy">复制链接</button>',
             '      <button type="button" class="open">浏览器打开</button>',
             '      <button type="button" class="reset" hidden>重置全部</button>',
             '    </div>',
+            '  </div>',
+            '  <div class="icard">',
+            '    <div class="status"></div>',
             '    <div class="devices" hidden></div>',
             '  </div>',
             '</div>',
           ].join('')
-          const shareNets = sharePanel.querySelector('.nets')
+          const shareNets = connectPanel.querySelector('.chead .nets')
           const shareTitle = sharePanel.querySelector('.title')
           const shareStatus = sharePanel.querySelector('.status')
           const shareQr = sharePanel.querySelector('.qr img')
@@ -900,16 +904,27 @@
           }
           /* 设备清单（稳定模式专属）：每台设备一把钥匙、一条收藏链接、可
              单独吊销；「二维码」选中的设备即上方二维码 / 链接的主角。
-             null = 旧宿主半（单钥匙时代）——整个清单区隐藏。 */
+             null = 旧宿主半（单钥匙时代）——整个清单区隐藏。
+             首行 = 存储形态（🔒 系统加密 / ⚠️ 明文 + 文件权限）；每行副行
+             带闲置有效期倒计时（30 天滚动，每次使用自动续期）。 */
           const renderShareDevices = (devices) => {
             if (devices === null) { shareDevices.hidden = true; shareDevices.replaceChildren(); return }
             const show = shareMode === 'stable'
             shareDevices.hidden = !show
             if (!show) return
             shareDevices.replaceChildren()
+            if (shareData !== null && typeof shareData.secure === 'boolean') {
+              const secline = document.createElement('div')
+              secline.className = 'secline'
+              secline.textContent = shareData.secure
+                ? '🔒 钥匙已系统加密存储（safeStorage）'
+                : '⚠️ 钥匙明文存储（非桌面壳环境，靠文件权限保护）'
+              shareDevices.appendChild(secline)
+            }
             for (const device of devices) {
               const row = document.createElement('div')
-              row.className = 'dev' + (device.id === shareDeviceId ? ' sel' : '')
+              const daysLeft = Number.isFinite(device.expiresAt) ? Math.ceil((device.expiresAt - Date.now()) / 86400000) : null
+              row.className = 'dev' + (device.id === shareDeviceId ? ' sel' : '') + (daysLeft !== null && daysLeft <= 0 ? ' exp' : '')
               row.innerHTML = [
                 '<div class="meta">',
                 '  <span class="label"></span>',
@@ -922,11 +937,17 @@
               ].join('')
               row.querySelector('.label').textContent = device.label
               const day = madeDay(device.createdAt)
+              const exp = daysLeft === null
+                ? ''
+                : daysLeft <= 0 ? ' · 已闲置失效' : ' · 剩 ' + String(daysLeft) + ' 天'
               row.querySelector('.sub').textContent = relTime(device.lastUsedAt)
                 + (typeof device.lastIp === 'string' && device.lastIp !== '' ? ' · ' + device.lastIp : '')
                 + (day !== '' ? ' · ' + day : '')
-              row.querySelector('.pick').onclick = () => { shareDeviceId = device.id; renderShare() }
-              row.querySelector('.revoke').onclick = () => { void revokeShareDevice(device) }
+                + exp
+              row.querySelector('.pick').onclick = (ev) => { ev.stopPropagation(); shareDeviceId = device.id; renderShare() }
+              row.querySelector('.revoke').onclick = (ev) => { ev.stopPropagation(); void revokeShareDevice(device) }
+              /* 整行可点 = 选用（按钮自身拦冒泡，吊销绝不误触发选用）。 */
+              row.addEventListener('click', () => { shareDeviceId = device.id; renderShare() })
               shareDevices.appendChild(row)
             }
             /* 添加设备：行内输入 + 按钮（免 prompt）。 */
@@ -998,7 +1019,9 @@
             }
             if (shareOpenSession !== '' && (stable || !wantStable)) shareStatus.textContent += ' · 链接含「在手机打开」深链'
             const actionable = stable || !wantStable
-            shareUrl.textContent = actionable ? maskShareUrl(link) : ''
+            /* 展示时去掉 http:// 前缀（全是 http；复制出去的仍是完整 URL）：
+               控制在两行以内，配合 .url 的两行定高，切网络 / 切模式不晃动。 */
+            shareUrl.textContent = actionable ? maskShareUrl(link).replace(/^http:\/\//i, '') : ''
             const qrParams = { network: shareNetwork, format: 'qr' }
             if (stable) {
               qrParams.mode = 'stable'
@@ -1107,11 +1130,18 @@
               const networks = Array.isArray(data.networks) ? data.networks : []
               if (networks.length === 0) throw new Error('~/.dsh/titlebar-tools-web.json 未配置 networks')
               shareNets.hidden = networks.length <= 1
+              /* 按网卡类型配 icon：Wi-Fi 📶 / 有线 🔗 / 其他 🌐。 */
+              const netIcon = (ifname) => {
+                const name = String(ifname ?? '')
+                if (/wi-?fi|wlan|wireless|^wl/i.test(name)) return '📶'
+                if (/eth|eno|ens|enp|以太/i.test(name)) return '🔗'
+                return '🌐'
+              }
               for (const item of networks) {
                 const tab = document.createElement('button')
                 tab.type = 'button'
                 tab.dataset.network = item.network
-                tab.textContent = item.label ?? item.network
+                tab.textContent = netIcon(item.ifname) + ' ' + (item.label ?? item.network)
                 tab.addEventListener('click', () => { void loadShare(item.network) })
                 shareNets.appendChild(tab)
               }

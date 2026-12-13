@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, mobileEntryRejectionHtml, resolveNetworks, rewriteAuthorityHeaders, sanitizeMobileKeys } from '../index.js'
+import { createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeMobileKeys } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -223,7 +223,35 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   const zero = mobileEntryRejectionHtml('blocked', 0)
   assert.ok(zero.includes('0 秒'), '非法 / 零时长兜底为 0 秒')
   assert.notEqual(invalid, blocked, '两种拒绝原因页面不同')
+
+  const expired = mobileEntryRejectionHtml('expired')
+  assert.ok(expired.startsWith('<!doctype html>'), '闲置失效页是完整 HTML 文档')
+  assert.ok(expired.includes('链接已闲置失效'), '闲置失效页标题')
+  assert.ok(expired.includes('30 天'), '页面说明 30 天闲置策略')
+  assert.ok(expired.includes('自动续期'), '页面提到使用即续期')
+  assert.ok(!expired.includes('key='), '拒绝页绝不回显 key')
+  assert.notEqual(expired, invalid, '闲置失效页与钥匙失效页不同')
   console.log('ok  mobileEntryRejectionHtml')
+}
+
+/* ── 5.5 设备钥匙闲置有效期（纯函数）：30 天滚动，使用即续期 ────────── */
+{
+  const now = 1_800_000_000_000
+  const entry = (createdAt, lastUsedAt) => ({ id: 'dev-a', key: 'k'.repeat(43), createdAt, lastUsedAt })
+  assert.equal(
+    mobileKeyExpiresAt(entry(now - 1000, 0)),
+    now - 1000 + MOBILE_KEY_IDLE_MS,
+    '从未使用：按创建时刻起算 30 天',
+  )
+  assert.equal(
+    mobileKeyExpiresAt(entry(now - 10 * 86400000, now - 86400000)),
+    now - 86400000 + MOBILE_KEY_IDLE_MS,
+    '滚动续期：lastUsedAt 比 createdAt 新时按最后使用时刻起算',
+  )
+  assert.equal(mobileKeyExpired(entry(now - MOBILE_KEY_IDLE_MS - 1000, 0), now), true, '闲置满 30 天 → 失效')
+  assert.equal(mobileKeyExpired(entry(now - MOBILE_KEY_IDLE_MS + 1000, 0), now), false, '差 1 秒满 30 天 → 仍有效')
+  assert.equal(mobileKeyExpired(entry(0, now - 1000), now), false, '刚用过 → 有效（续期）')
+  console.log('ok  mobileKeyExpiresAt / mobileKeyExpired')
 }
 
 /* ── 6. 设备钥匙数组白名单化（纯函数） ───────────────────────────────── */
