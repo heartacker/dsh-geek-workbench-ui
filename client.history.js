@@ -4,7 +4,9 @@
     /* ============ 输入历史：↑↓ 行内移动优先、边界翻页 + 会话草稿 + 文本插入 ============
        事后验证法：不拦截——官方先移动光标，移动后若光标纵坐标未变
        （被第一行/最后一行挡住），才触发历史翻页。↑ 落行首，↓ 落行尾。
-       历史 = 发送捕获（Enter 快照 + 清空确认），每会话 localStorage 50 条。 */
+       历史 = 发送捕获（Enter 快照 + 清空确认），每会话 localStorage 50 条，
+       条目 { t, ts }——ts 供跨端去重合并（宿主路由 7 懒拉 / 防抖推，
+       见下方同步块；草稿端本地，绝不跨端）。 */
 
     const init = (ctx, settings) => {
       ctx.effect(() => {
@@ -19,11 +21,85 @@
         const loadStack = (sid) => {
           try {
             const v = JSON.parse(localStorage.getItem(histKey(sid)) || '[]')
-            return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []
+            if (!Array.isArray(v)) return []
+            /* 兼容两代条目：旧纯字符串（ts=0）→ 新 { t, ts }
+               （ts = 跨端去重合并的排序键）。 */
+            return v.map(x => {
+              if (typeof x === 'string') return x.length > 0 ? { t: x, ts: 0 } : null
+              if (x !== null && typeof x === 'object' && typeof x.t === 'string' && x.t.length > 0) {
+                const ts = Number(x.ts)
+                return { t: x.t, ts: Number.isFinite(ts) ? ts : 0 }
+              }
+              return null
+            }).filter(x => x !== null)
           } catch { return [] }
+        }
+        /* ── 跨端同步：输入历史挂在会话上、会话本就同源——桌面打过的
+           命令手机 ↑ 也该翻得到。经宿主路由 7 按会话懒拉（切换 / 首绑
+           时）+ 去重合并（同文本取大 ts、按 ts 降序、截 50）+ 保存
+           600ms 防抖推；宿主没有该会话而本地有 → 补推（首端播种）。
+           草稿【不】同步：「正在打字」是端态，两端并发写、LWW 会静默
+           吃掉一边的字。fetch 失败静默（离线纯本地）。 ── */
+        let histPushTimer = 0
+        let histPulling = false
+        const scheduleHistPush = () => {
+          if (!settings.isEnabled('input-history')) return
+          if (state.sid === undefined) return
+          if (histPushTimer !== 0) clearTimeout(histPushTimer)
+          const sid = state.sid
+          histPushTimer = setTimeout(() => {
+            histPushTimer = 0
+            if (state.sid !== sid) return /* 已切走：下次保存再推 */
+            try {
+              void fetch('/titlebar-tools/input-hist', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ session: sid, entries: state.stack.slice(0, 50) }),
+              }).catch(() => { /* 失败静默 */ })
+            } catch { /* fetch 不可用：纯本地 */ }
+          }, 600)
+        }
+        const mergeEntries = (local, remote) => {
+          const byText = new Map()
+          for (const e of [...(Array.isArray(remote) ? remote : []), ...(local ?? [])]) {
+            if (e === null || typeof e !== 'object' || typeof e.t !== 'string' || e.t.length === 0) continue
+            const ts = Number.isFinite(e.ts) ? e.ts : 0
+            const prev = byText.get(e.t)
+            if (prev === undefined || ts > prev.ts) byText.set(e.t, { t: e.t, ts })
+          }
+          return [...byText.values()].sort((a, b) => b.ts - a.ts).slice(0, 50)
+        }
+        const pullHist = async (sid) => {
+          if (!settings.isEnabled('input-history') || histPulling || sid === undefined) return
+          histPulling = true
+          try {
+            const response = await fetch('/titlebar-tools/input-hist?session=' + encodeURIComponent(sid), { cache: 'no-store' })
+            if (response.ok !== true) return
+            const data = await response.json()
+            if (data === null || typeof data !== 'object' || data.session !== sid) return
+            if (state.sid !== sid) return /* 已切走 */
+            if (!Array.isArray(data.entries)) {
+              /* 宿主没有该会话：本地有就补推（首端播种）。 */
+              if (state.stack.length > 0) scheduleHistPush()
+              return
+            }
+            const merged = mergeEntries(state.stack, data.entries)
+            const same = merged.length === state.stack.length
+              && merged.every((e, i) => e.t === state.stack[i]?.t && e.ts === state.stack[i]?.ts)
+            if (same) return
+            state.stack = merged
+            state.pointer = -1 /* 合并后序号失效：回到底部 */
+            try { localStorage.setItem(histKey(sid), JSON.stringify(state.stack)) } catch { /* 忽略 */ }
+          } catch { /* 静默 */ }
+          finally { histPulling = false }
+        }
+        const loadSessionHist = (sid) => {
+          state.stack = sid !== undefined ? loadStack(sid) : []
+          if (sid !== undefined) void pullHist(sid)
         }
         const saveStack = () => {
           try { localStorage.setItem(histKey(state.sid), JSON.stringify(state.stack.slice(0, 50))) } catch { /* 忽略 */ }
+          scheduleHistPush()
         }
         const currentSid = () => {
           const list = ctx.sessions.list.getSnapshot()
@@ -128,13 +204,13 @@
                 if (state.stack.length === 0) return
                 state.draft = readComposerText()
                 state.pointer = 0
-                setText(state.stack[0], 'start')
+                setText(state.stack[0].t, 'start')
                 return
               }
               const k = state.pointer + 1
               if (k >= state.stack.length) return
               state.pointer = k
-              setText(state.stack[k], 'start')
+              setText(state.stack[k].t, 'start')
               return
             }
             if (state.pointer === -1) return
@@ -146,7 +222,7 @@
               return
             }
             state.pointer = k
-            setText(state.stack[k], 'end')
+            setText(state.stack[k].t, 'end')
           } catch { /* 忽略 */ }
         }
         const composerMenuOpen = () => {
@@ -244,7 +320,7 @@
             el.addEventListener('input', onInput, true)
           }
           state.sid = currentSid()
-          state.stack = state.sid !== undefined ? loadStack(state.sid) : []
+          loadSessionHist(state.sid)
           state.pointer = -1
           state.draft = null
           restoreDraftIfEmpty(state.sid)
@@ -257,8 +333,8 @@
             if (state.pendingSent !== undefined) {
               if (readComposerText().length === 0) {
                 if (now - state.pendingSent.at < 3000 && state.sid !== undefined) {
-                  if (state.stack[0] !== state.pendingSent.text) {
-                    state.stack.unshift(state.pendingSent.text)
+                  if (state.stack[0]?.t !== state.pendingSent.text) {
+                    state.stack.unshift({ t: state.pendingSent.text, ts: Date.now() })
                     state.stack = state.stack.slice(0, 50)
                     saveStack()
                   }
@@ -280,7 +356,7 @@
           if (sid !== state.sid) {
             if (state.sid !== undefined && state.editor !== null) saveDraft(state.sid, readComposerText())
             state.sid = sid
-            state.stack = sid !== undefined ? loadStack(sid) : []
+            loadSessionHist(sid)
             state.pointer = -1
             state.draft = null
             restoreDraftIfEmpty(sid)
@@ -289,6 +365,7 @@
         return () => {
           clearInterval(poll)
           if (draftTimer !== 0) clearTimeout(draftTimer)
+          if (histPushTimer !== 0) clearTimeout(histPushTimer)
           delete window.__dshCtbInsertText
           window.__dshCtbInputHistory = false
           if (typeof listStop === 'function') listStop()
