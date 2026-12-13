@@ -52,11 +52,12 @@
            后台会话播种一次（重开页面正停在 5 分钟内截断上的常态；运行
            中的不播——留给 flip 时的新鲜读）。
            v1.29.3 加固（0.3.0-rc.1 实测后台零动作的教训）：a) 翻转评估
-           从「一次性」改为「有界重试」——刷新读失败 / 投影暂缺（宿主
-           HMR 重载、open 竞态等瞬时态）时每 5 秒重读，直至拿到可判定
-           状态或超过 5 分钟时效，不再一击不中即静默放弃；b) using 全程
-           挂看门狗（链内单轮上限 + 60s 宽限），挂起即放链并留痕；c) 全
-           链路留痕（bgLog 环 + console 打点），任何一步失败都可见。
+           从「一次性」改为「有界重试」——但重试是**零 RPC** 的：只重查
+           客户端内存 store（等控制流帧自己送达），绝不 refreshProjections、
+           绝不 using（v1.29.3 初版的重试曾每 5 秒完整打开巨会话，制造
+           16:16-16:23 的内存锯齿波 + agent 进程 churn，已撤）；b) using
+           全程挂看门狗（链内单轮上限 + 60s 宽限），挂起即放链并留痕；
+           c) 全链路留痕（bgLog 环 + console 打点），任何一步失败都可见。
            链上限 / 与前台 DOM 通路 10 秒去重窗保留；后台发送不弹 toast
            （标签条「运行中」分区即反馈）。当前观看的会话仍由 DOM 逻辑
            独占（有输入框守卫）；
@@ -315,16 +316,28 @@
         /* 翻转评估的有界重试：刷新读 / 实读失败或投影暂缺（宿主 HMR
            重载、open 竞态等瞬时态）时每 RETRY_MS 重评估，直至拿到
            可判定状态或超过 BG_FRESH_MS 时效——一击不中不再静默放弃。 */
+        /* 重试是**零 RPC** 的：只重查客户端内存 store（列表快照），
+            绝不 refreshProjections、绝不 using——0.3.0 上巨会话的一次
+            投影折叠 / 完整打开就是数百 MB 的分配尖峰（16:16-16:23 内存
+            锯齿波的元凶），重试循环只等控制流帧自己送达。 */
         const scheduleRetry = (key, why) => {
           if (bgRetry.has(key)) return
           const started = Date.now()
           const timer = setInterval(() => {
             if (disposed || !settings.isEnabled('auto-continue')) { clearRetry(key); return }
             if (Date.now() - started > BG_FRESH_MS) { clearRetry(key); bgNote(key + ' 重试超 5 分钟时效：放手'); return }
-            void tryArmBackground(key)
+            if (bgBusy.has(key)) return
+            /* 零 RPC 重查：store 有值才进链；没有就继续等下一拍。 */
+            const value = readTurn(key)
+            if (value === null) return
+            if (value.truncated !== true) { clearRetry(key); bgNote(key + ' 重试读到正常收尾：放手'); return }
+            if (key === currentSid() || !bgIdle(key)) { clearRetry(key); return }
+            clearRetry(key)
+            bgNote(key + ' 重试读到截断（' + why + '）→ 起链')
+            void runBgChain(key)
           }, RETRY_MS)
           bgRetry.set(key, timer)
-          bgNote(key + ' 翻转评估未定，进重试（' + why + '）')
+          bgNote(key + ' 翻转评估未定，进零 RPC 重试（' + why + '）')
         }
         /* flip / 播种 → 评估起链。轻读优先：未装载过的会话此刻是新鲜
            RPC（store 从无到有 = 真读了）；store 已存在（曾播种 / 开过
@@ -349,6 +362,12 @@
             if (!fresh || value.truncated !== true
               || typeof value.time !== 'number' || Date.now() - value.time > BG_FRESH_MS) return
           } else if (fresh && value.truncated !== true) { clearRetry(key); return }
+          if (value === null || value.truncated !== true) {
+            /* 判定不可得：绝不盲开 using（一次完整打开 = 数百 MB 尖峰），
+               交给零 RPC 重试等控制流帧；链只认 store 里已有的截断值。 */
+            scheduleRetry(key, value === null ? '判定不可得' : '非截断收尾')
+            return
+          }
           clearRetry(key)
           await runBgChain(key)
         }
@@ -580,13 +599,19 @@
         let bgSeeded = false
         const stopBgSeed = ctx.sessions.list.subscribe(() => {
           if (bgSeeded) return
-          let ids
-          try { ids = ctx.sessions.list.getSnapshot().ids ?? [] } catch { return }
-          if (ids.length === 0) return
+          let snap
+          try { snap = ctx.sessions.list.getSnapshot() } catch { return }
+          if ((snap.ids ?? []).length === 0) return
           bgSeeded = true
-          for (const key of ids) {
+          /* 零 RPC 播种：只认列表 store 里已有的 ctbTurnEnd（控制流基线
+             连接时即送达全部会话）——绝不逐会话 refreshProjections。 */
+          for (const key of snap.ids ?? []) {
             if (key === currentSid() || runningOf(key)) continue
-            void tryArmBackground(key, true)
+            const value = snap.projectionsBySession?.[key]?.values?.[CTB_TURN_END_KEY]
+            if (value === null || typeof value !== 'object' || value.truncated !== true) continue
+            if (typeof value.time !== 'number' || Date.now() - value.time > BG_FRESH_MS) continue
+            bgNote(key + ' 播种命中（store 内 5 分钟内截断）→ 起链')
+            void runBgChain(key)
           }
         })
         observeFlips()
