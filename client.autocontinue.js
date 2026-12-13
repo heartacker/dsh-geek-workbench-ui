@@ -32,25 +32,34 @@
          message.maxTokens / .hint 的当前语言官方译文（随界面语言与官方
          改词自动跟随，未命中 key 自动剔除），官方 8 语标题仅作老运行时
          无 locale 服务时的兜底；
-        - 后台会话监控（v1.27.0 重写）：旧通路（v1.23.0）读
-          projectionsBySession 并用 binding()/scope() 取会话与发送——但
-          后台会话没有存活 scope（两者只借用已有 generation、从不物
-          化），空闲判定恒假、发送拿不到 conversation，后台「继续」从未
-          真正发出过。新通路：① 触发 = ctx.uiSession.sessionStatus
-          （官方 tab 徽标同款全局状态线 api-session/status，广播每个
-          会话的 running 变化、不依赖视图）——后台会话 running→false
-          的瞬间即「一轮收尾」；② 判定 = ctbTurnEnd 投影：轻读
-          （refreshProjections，未装载过的会话是新鲜 RPC）优先，store
-          陈旧（曾播种 / 开过视图）则经 sessions.using 打开会话实读
-          （scope 存活期间投影帧实时到达）；③ 发送同经 sessions.using
-          （后台会话唯一合法通路），发送后保持 using 到本轮收尾
-          （≤30 分钟），链式截断逐轮可续；④ 空闲判定不依赖 binding：
-          列表行 running / blank / origin + sessionStatus 的
-          pendingInteraction（问答 / 审批待交互绝不代发）。启动期对空闲
-          后台会话播种一次（重开页面正停在 5 分钟内截断上的常态；运行
-          中的不播——留给 flip 时的新鲜读）。链上限 / 与前台 DOM 通路
-          10 秒去重窗保留；后台发送不弹 toast（标签条「运行中」分区即
-          反馈）。当前观看的会话仍由 DOM 逻辑独占（有输入框守卫）；
+         - 后台会话监控（v1.27.0 重写 / v1.29.3 加固）：旧通路（v1.23.0）读
+           projectionsBySession 并用 binding()/scope() 取会话与发送——但
+           后台会话没有存活 scope（两者只借用已有 generation、从不物
+           化），空闲判定恒假、发送拿不到 conversation，后台「继续」从未
+           真正发出过。新通路：① 触发 = ctx.uiSession.sessionStatus
+           （官方 tab 徽标同款全局状态线 api-session/status，广播每个
+           会话的 running 变化、不依赖视图）——后台会话 running→false
+           的瞬间即「一轮收尾」；② 判定 = ctbTurnEnd 投影：轻读
+           （refreshProjections，未装载过的会话是新鲜 RPC）优先，store
+           陈旧（曾播种 / 开过视图）则经 sessions.using 打开会话实读
+           （binding.session.projections 的 faceOf 与列表 store 双源，
+           按 fold 的 time 取最新——using 打开会话时宿主随 open 基线
+           下发全部客户端可见投影，ctbTurnEnd 必在其中）；③ 发送同经
+           sessions.using（后台会话唯一合法通路），发送后保持 using 到
+           本轮收尾（≤30 分钟），链式截断逐轮可续；④ 空闲判定不依赖
+           binding：列表行 running / blank / origin + sessionStatus 的
+           pendingInteraction（问答 / 审批待交互绝不代发）。启动期对空闲
+           后台会话播种一次（重开页面正停在 5 分钟内截断上的常态；运行
+           中的不播——留给 flip 时的新鲜读）。
+           v1.29.3 加固（0.3.0-rc.1 实测后台零动作的教训）：a) 翻转评估
+           从「一次性」改为「有界重试」——刷新读失败 / 投影暂缺（宿主
+           HMR 重载、open 竞态等瞬时态）时每 5 秒重读，直至拿到可判定
+           状态或超过 5 分钟时效，不再一击不中即静默放弃；b) using 全程
+           挂看门狗（链内单轮上限 + 60s 宽限），挂起即放链并留痕；c) 全
+           链路留痕（bgLog 环 + console 打点），任何一步失败都可见。
+           链上限 / 与前台 DOM 通路 10 秒去重窗保留；后台发送不弹 toast
+           （标签条「运行中」分区即反馈）。当前观看的会话仍由 DOM 逻辑
+           独占（有输入框守卫）；
        - 纯观察（前台 700ms 轮询 DOM + 后台状态线订阅 + 官方 send），
          不改官方 DOM；设置中心「输出截断自动继续」即时启停。 */
     const init = (ctx, settings) => {
@@ -182,20 +191,37 @@
           } catch { return 0 }
         }
 
-        /* ---- 后台会话通路（v1.27.0 重写：状态线触发 + using 持有 scope）----
+        /* ---- 后台会话通路（v1.27.0 重写 / v1.29.3 加固：状态线触发 + using 持有 scope）----
            官方 tab 徽标同款数据源：ctx.uiSession.sessionStatus 由全局
            api-session/status 广播驱动（每个会话的 running 变化，不依赖
            视图）——后台会话 running→false 的瞬间即「一轮收尾」。
            bg: sid → { seenTurn, sentTurn, count }（去重 / 连击 / 诊断）；
            bgBusy: 链进行中（防重入）；bgWaiters: 链内等收尾的等待者；
-           lastAutoSend: 前台 / 后台共用的发送去重。 */
+           bgRetry: 翻转评估的有界重试定时器；lastAutoSend: 前台 / 后台
+           共用的发送去重。bgLog: 链路留痕环（任何一步失败都可见）。 */
         const bg = new Map()
         const bgBusy = new Set()
         const bgWaiters = new Map()
         const bgLastRunning = new Map()
+        const bgRetry = new Map()
         const lastAutoSend = new Map()
         const TURN_TIMEOUT_MS = 30 * 60_000 /* 链内单轮等待上限：超时放链（下个 flip 重新武装） */
+        const RETRY_MS = 5000           /* 翻转评估未定时的重读间隔 */
+        const USING_WATCHDOG_MS = TURN_TIMEOUT_MS + 60_000 /* using 挂起看门狗 */
         let disposed = false
+        /* 链路留痕：环形缓冲 + 失败上控制台（后台通路的每一拍都可查）。 */
+        const bgLog = []
+        const bgNote = (msg, error) => {
+          const entry = { t: Date.now(), msg: String(msg) }
+          if (error !== undefined) entry.error = String(error?.message ?? error)
+          bgLog.push(entry)
+          if (bgLog.length > 60) bgLog.splice(0, bgLog.length - 60)
+          if (error !== undefined) { try { console.error('[autocontinue]', msg, entry.error) } catch { /* 忽略 */ } }
+        }
+        const clearRetry = (key) => {
+          const timer = bgRetry.get(key)
+          if (timer !== undefined) { clearInterval(timer); bgRetry.delete(key) }
+        }
         const runningOf = (key) => {
           try {
             if (ctx.uiSession.sessionStatus.getSnapshot().get(key)?.running === true) return true
@@ -220,14 +246,19 @@
             return value === null || typeof value !== 'object' ? null : value
           } catch { return null }
         }
-        /* 链内实读（scope 存活）：faceOf（Session 打开即备好的投影面）与
-           列表 store 双源，按 fold 的 time 取最新——陈旧 store 不会赢。 */
+        /* 链内实读（scope 存活）：binding.session.projections 的 faceOf
+           与 .get 直读 + 列表 store 三源，按 fold 的 time 取最新——
+           using 打开会话时宿主随 open 基线下发全部客户端可见投影，
+           ctbTurnEnd 必在其中；陈旧 store 不会赢。 */
         const readTurnLive = (key) => {
           const candidates = []
           try {
-            const face = ctx.sessions.binding(key)?.session?.projections?.faceOf?.(CTB_TURN_END_KEY)
-            const value = face?.getSnapshot?.()
-            if (value !== null && typeof value === 'object') candidates.push(value)
+            const store = ctx.sessions.binding(key)?.session?.projections
+            const face = store?.faceOf?.(CTB_TURN_END_KEY)
+            const viaFace = face?.getSnapshot?.()
+            if (viaFace !== null && typeof viaFace === 'object') candidates.push(viaFace)
+            const viaGet = store?.get?.(CTB_TURN_END_KEY)
+            if (viaGet !== null && typeof viaGet === 'object') candidates.push(viaGet)
           } catch { /* binding 缺席：走列表 store */ }
           const listed = readTurn(key)
           if (listed !== null) candidates.push(listed)
@@ -253,7 +284,10 @@
               const prev = bgLastRunning.get(key)
               bgLastRunning.set(key, running)
               wakeBg(key)
-              if (prev === true && running === false) void tryArmBackground(key)
+              if (prev === true && running === false) {
+                bgNote(key + ' running→false 翻转：评估起链')
+                void tryArmBackground(key)
+              }
             }
           } catch { /* 下轮再试 */ }
         }
@@ -278,67 +312,107 @@
           set.add(check)
           check()
         })
+        /* 翻转评估的有界重试：刷新读 / 实读失败或投影暂缺（宿主 HMR
+           重载、open 竞态等瞬时态）时每 RETRY_MS 重评估，直至拿到
+           可判定状态或超过 BG_FRESH_MS 时效——一击不中不再静默放弃。 */
+        const scheduleRetry = (key, why) => {
+          if (bgRetry.has(key)) return
+          const started = Date.now()
+          const timer = setInterval(() => {
+            if (disposed || !settings.isEnabled('auto-continue')) { clearRetry(key); return }
+            if (Date.now() - started > BG_FRESH_MS) { clearRetry(key); bgNote(key + ' 重试超 5 分钟时效：放手'); return }
+            void tryArmBackground(key)
+          }, RETRY_MS)
+          bgRetry.set(key, timer)
+          bgNote(key + ' 翻转评估未定，进重试（' + why + '）')
+        }
         /* flip / 播种 → 评估起链。轻读优先：未装载过的会话此刻是新鲜
            RPC（store 从无到有 = 真读了）；store 已存在（曾播种 / 开过
            视图）则值可能陈旧——不轻信，进链实读。firstSeed（播种）只认
            新鲜读 + 5 分钟内的截断（老截断绝不误发）。 */
         const tryArmBackground = async (key, firstSeed = false) => {
-          if (disposed || !settings.isEnabled('auto-continue')) return
-          if (key === currentSid() || bgBusy.has(key)) return
+          if (disposed || !settings.isEnabled('auto-continue')) { clearRetry(key); return }
+          if (key === currentSid() || bgBusy.has(key)) { clearRetry(key); return }
           const known = bg.get(key)
-          if (known !== undefined && known.count >= MAX_CHAIN) return
-          if (!bgIdle(key)) return
+          if (known !== undefined && known.count >= MAX_CHAIN) { clearRetry(key); return }
+          if (!bgIdle(key)) { clearRetry(key); return }
           let value = readTurn(key)
           let fresh = false
           if (value === null) {
-            try { await ctx.sessions.refreshProjections(key) } catch { /* 读失败：本轮放弃 */ }
+            try {
+              await ctx.sessions.refreshProjections(key)
+            } catch (error) { bgNote(key + ' refreshProjections 失败', error) }
             value = readTurn(key)
             fresh = value !== null
           }
           if (firstSeed) {
             if (!fresh || value.truncated !== true
               || typeof value.time !== 'number' || Date.now() - value.time > BG_FRESH_MS) return
-          } else if (fresh && value.truncated !== true) return
+          } else if (fresh && value.truncated !== true) { clearRetry(key); return }
+          clearRetry(key)
           await runBgChain(key)
         }
         /* 后台链：sessions.using 打开会话（后台会话没有 scope——
            binding()/scope() 只借用已有 generation，发送与实读都必须在
            using 内）。首圈实读判定；发送后保持 using 到本轮收尾，期间
-           投影帧实时刷新，链式截断逐轮可续。 */
+           投影帧实时刷新，链式截断逐轮可续。全程留痕 + 挂起看门狗：
+           using 永不落定（0.3 竞态假说）时到期放链留痕，不再无声卡死。 */
         const runBgChain = async (key) => {
           bgBusy.add(key)
+          let watchdog = 0
           try {
-            await ctx.sessions.using(key, { source: 'dsh-autocontinue' }, async () => {
+            bgNote(key + ' 起链（using 打开会话）')
+            const operation = ctx.sessions.using(key, { source: 'dsh-autocontinue' }, async () => {
               let n = bg.get(key)?.count ?? 0
               while (n < MAX_CHAIN) {
-                if (disposed || !settings.isEnabled('auto-continue')) return
-                if (key === currentSid()) return /* 前台 DOM 通路接管 */
-                if (!bgIdle(key)) return
+                if (disposed || !settings.isEnabled('auto-continue')) { bgNote(key + ' 链退出：停用/卸载'); return }
+                if (key === currentSid()) { bgNote(key + ' 链退出：前台接管'); return }
+                if (!bgIdle(key)) { bgNote(key + ' 链退出：不空闲'); return }
                 const value = readTurnLive(key)
-                if (value === null || value.truncated !== true) {
-                  const known = bg.get(key)
-                  if (known !== undefined) known.count = 0 /* 正常收尾：连击清零 */
+                if (value === null) { bgNote(key + ' 链退出：实读不可得'); scheduleRetry(key, '实读不可得'); return }
+                if (value.truncated !== true) {
+                  const known0 = bg.get(key)
+                  if (known0 !== undefined) known0.count = 0 /* 正常收尾：连击清零 */
+                  bgNote(key + ' 链退出：正常收尾（turn ' + value.turn + '）')
                   return
                 }
-                if (typeof value.turn !== 'number') return
+                if (typeof value.turn !== 'number') { bgNote(key + ' 链退出：turn 字段缺失'); return }
                 const known = bg.get(key)
-                if (known !== undefined && known.sentTurn === value.turn) return /* 本轮已发过 */
+                if (known !== undefined && known.sentTurn === value.turn) { bgNote(key + ' 链退出：本轮已发过'); return }
                 const conversation = ctx.sessions.scope(key)?.get('conversation')
-                if (conversation === undefined || conversation === null || typeof conversation.send !== 'function') return
+                if (conversation === undefined || conversation === null || typeof conversation.send !== 'function') {
+                  bgNote(key + ' 链退出：conversation 不可得（using 内 scope 缺席）')
+                  scheduleRetry(key, 'conversation 缺席')
+                  return
+                }
                 const lastSentAt = lastAutoSend.get(key)
-                if (lastSentAt !== undefined && Date.now() - lastSentAt < SEND_DEDUPE_MS) return
-                try { await conversation.send('继续') } catch { return /* 发送失败：放链 */ }
+                if (lastSentAt !== undefined && Date.now() - lastSentAt < SEND_DEDUPE_MS) { bgNote(key + ' 链退出：发送去重窗内'); return }
+                try {
+                  await conversation.send('继续')
+                } catch (error) {
+                  bgNote(key + ' 发送失败：放链', error)
+                  scheduleRetry(key, '发送失败')
+                  return
+                }
                 n += 1
                 lastAutoSend.set(key, Date.now())
                 bg.set(key, { seenTurn: value.turn, sentTurn: value.turn, count: n })
+                bgNote(key + ' 已发送「继续」（第 ' + n + ' 次，turn ' + value.turn + '）')
                 /* 持有 scope 等本轮收尾（≤30 分钟）：期间投影实时，
                    下一圈顶部重新实读判定。 */
                 const ended = await waitNextIdle(key, TURN_TIMEOUT_MS)
-                if (!ended) return
+                if (!ended) { bgNote(key + ' 链退出：等收尾超时/卸载'); return }
               }
             })
-          } catch { /* using 失败（会话已删 / 打不开）：静默放链 */ }
-          finally { bgBusy.delete(key) }
+            watchdog = setTimeout(() => {
+              bgNote(key + ' using 看门狗到期（>' + USING_WATCHDOG_MS + 'ms 未落定）——放链防卡死', new Error('using watchdog'))
+            }, USING_WATCHDOG_MS)
+            await operation
+          } catch (error) { bgNote(key + ' using 失败：放链', error) }
+          finally {
+            if (watchdog !== 0) clearTimeout(watchdog)
+            bgBusy.delete(key)
+          }
         }
 
         /* ---- 跟踪态：当前会话 / 连击计数 / 通知待决表 ----
@@ -519,7 +593,8 @@
         const poll = setInterval(tick, POLL_MS)
 
         /* 诊断面：控制台 window.__dshAutoContinueStatus() 查看当前判定
-           状态（绑定会话 / 连击 / 待发 / 敲键新鲜度 / 通知行待决与消费标记）。 */
+           状态（绑定会话 / 连击 / 待发 / 敲键新鲜度 / 通知行待决与消费
+           标记 / 后台链路留痕 bgLog 与重试清单）。 */
         window.__dshAutoContinueStatus = () => ({
           sid,
           count,
@@ -528,6 +603,8 @@
           background: Object.fromEntries([...bg].map(([key, st]) => [key, { ...st }])),
           bgBusy: [...bgBusy],
           bgRunning: Object.fromEntries([...bgLastRunning]),
+          bgRetry: [...bgRetry.keys()],
+          bgLog: bgLog.slice(-24).map(e => ({ ...e, ageMs: Date.now() - e.t })),
           titles: liveTitles(),
           notices: notices().map(row => ({
             tailGap: tailGap(row),
@@ -549,6 +626,8 @@
           stopBgSeed()
           for (const set of bgWaiters.values()) for (const check of [...set]) check()
           bgWaiters.clear()
+          for (const timer of bgRetry.values()) clearInterval(timer)
+          bgRetry.clear()
           bgBusy.clear()
           bg.clear()
           bgLastRunning.clear()

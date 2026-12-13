@@ -1,3 +1,27 @@
+## [1.29.3] - 2026-12-13
+
+### 修复
+
+- **自动继续后台通路在 0.3.0-rc.1 上零动作——翻转评估从「一次性」改为
+  「有界重试」+ 全链路留痕**：实测（0.3.0-rc.1 宿主 + 1.29.2 客户端）后台
+  会话截断后自动继续一次都不发（如 `.dsh-profiles` 会话 15:38 的截断，7
+  分钟后仍无动作）。逐环节排查：宿主半 ctbTurnEnd 投影在 0.3 上注册、
+  折叠、checkpoint 全部正常（投影缓存行实时更新到秒级）；客户端
+  `projectionsBySession` / `refreshProjections` / `sessions.using` /
+  `uiSession.sessionStatus` 六个面在 0.3.0-rc.1 源码中全部健在——问题
+  在结构：翻转（running→false）只评估**一次**，评估途中任何一步瞬时
+  失败（宿主 HMR 重载扰动、open 竞态、refreshProjections 一次失败、
+  using 未落定）都静默放弃且不再重试，表现即「永远不触发」。修复：
+  ① 翻转评估失败进**有界重试**（每 5 秒重读，直至拿到可判定状态或超
+  5 分钟时效，会话开跑 / 被接管 / 已发送即撤）；② 链内实读增补
+  `binding.session.projections` 的 `get` 直读源（faceOf 之外的双保险——
+  using 打开会话时宿主随 open 基线下发全部客户端可见投影，
+  ctbTurnEnd 必在其中）；③ `sessions.using` 挂看门狗（链内单轮上限 +
+  60s 宽限），挂起即放链留痕，不再无声卡死 bgBusy；④ 全链路留痕
+  （`bgLog` 环 + 失败上 console），诊断面
+  `window.__dshAutoContinueStatus()` 新增 `bgLog`（翻转 / 起链 / 读数 /
+  发送 / 退出原因逐拍可见）与 `bgRetry`（在重试的会话清单）。
+
 ## [1.29.1] - 2026-12-13
 
 ### 修复
