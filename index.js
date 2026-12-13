@@ -858,7 +858,13 @@ export const authzWaitingHtml = (code) => {
   const stop = (text) => { tip.textContent = text; throw new Error('stop') }
   const poll = () => fetch('/titlebar-tools/authz-poll?code=' + encodeURIComponent(code), { cache: 'no-store' })
     .then((r) => r.json()).then((d) => {
-      if (d.status === 'approved' && typeof d.url === 'string' && d.url.startsWith('/?')) { location.replace(d.url); return }
+      if (d.status === 'approved' && typeof d.url === 'string' && d.url.startsWith('/?')) {
+        tip.innerHTML = '已确认，正在进入…（未跳转时<a id="go" href="' + d.url + '">点此进入</a>）'
+        const go = document.getElementById('go')
+        if (go !== null) { go.style.color = 'inherit'; go.style.fontWeight = '600' }
+        location.replace(d.url)
+        return
+      }
       if (d.status === 'denied') stop('对方拒绝了这次接入请求')
       if (d.status === 'expired' || d.status === 'gone') stop('授权码已失效，请让对方重新生成一条')
       setTimeout(poll, 2000)
@@ -1232,10 +1238,13 @@ export function apply(ctx) {
         authzRejectPage(res, 403, authzPageShell('🔗', '授权链接无效', '<p>链接可能已过期、已作废，或复制时缺了一截。</p><p class="hint">请让对方重新生成一条授权链接。</p>'))
         return
       }
-      /* 登记访客 ip / ua（首次为准）：本机审批卡片展示「谁在敲门」。 */
-      if (entry.ip === '' && clientIp !== 'unknown') entry.ip = clientIp
-      if (entry.ua === '') entry.ua = trimAuthzUa(req.headers['user-agent'])
-      writeAuthz(state)
+      /* 登记访客 ip / ua（首次为准）：本机审批卡片展示「谁在敲门」。
+         仅在真的有变化时落盘——无条件回写会与本机的 approve 写入竞态，
+         把 approved 覆盖回 pending（实测踩坑）。 */
+      let dirty = false
+      if (entry.ip === '' && clientIp !== 'unknown') { entry.ip = clientIp; dirty = true }
+      if (entry.ua === '' && typeof req.headers['user-agent'] === 'string') { entry.ua = trimAuthzUa(req.headers['user-agent']); dirty = true }
+      if (dirty) writeAuthz(state)
       authzLimiter.reset(clientIp)
       authzRejectPage(res, 200, authzWaitingHtml(code))
     },
@@ -1261,14 +1270,13 @@ export function apply(ctx) {
         sendJson(200, { status: 'expired' })
         return
       }
-      if (entry.ip === '' && clientIp !== 'unknown') entry.ip = clientIp
-      if (kind === 'pending') { writeAuthz(state); sendJson(200, { status: 'pending' }); return }
+      if (entry.ip === '' && clientIp !== 'unknown') { entry.ip = clientIp; writeAuthz(state) }
+      if (kind === 'pending') { sendJson(200, { status: 'pending' }); return }
       if (kind === 'denied') { sendJson(200, { status: 'denied' }); return }
-      /* approved：一次性放行——回当次进程 token 的相对地址，页面整页跳
-         转，正常走 ?token= 认证并签发 cookie。 */
-      if (entry.released === true) { sendJson(200, { status: 'expired' }); return }
-      entry.released = true
-      writeAuthz(state)
+      /* approved：幂等放行——每次轮询都回当次进程 token 的相对地址，
+         页面整页跳转正常认证。不做一次性释放：一次性会让「重开同一链
+         接 / 轮询竞态」拿到 expired 而卡死在等待页（实测踩坑）；重复
+         取 url 的面由会话 IP 门禁兜住（撤销 / 到期后连人带页一起拦）。 */
       let url = '/'
       try {
         const parsed = new URL(ctx.connection.authenticatedUrl('http://localhost'))
