@@ -164,4 +164,56 @@ const loadSettings = async () => {
   console.log('ok  reload')
 }
 
+/* ── 10. 跨端同步：逐键 LWW 合并（fetch stub） ────────────────────── */
+{
+  store.clear()
+  /* 预置本地：outline 关闭（ts=1000）、notify 关闭（ts=1000）。 */
+  store.set('dsh-ctb-features', JSON.stringify({
+    off: ['outline', 'notify'],
+    stamps: { outline: 1000, notify: 1000 },
+  }))
+  const api = await loadSettings()
+  assert.equal(api.isEnabled('outline'), false)
+  assert.equal(api.isEnabled('notify'), false)
+
+  /* 远端：outline 开（ts=2000 更新，采纳）、notify 关（ts=500 更旧，
+     本地意见保住——并集会复活已关的键，LWW 不会）、chatwidth 关
+     （本地无意见 ts=0，远端直接生效）。 */
+  const calls = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    calls.push(String(url) + ' ' + String(init?.method ?? 'GET'))
+    return {
+      ok: true,
+      json: async () => ({
+        prefs: {
+          outline: { off: false, ts: 2000 },
+          notify: { off: true, ts: 500 },
+          chatwidth: { off: true, ts: 3000 },
+          'no-such-feature': { off: true, ts: 9999 },
+        },
+      }),
+    }
+  }
+  try {
+    const seen = []
+    const stop = api.subscribe((id) => seen.push(id))
+    await api.resync()
+    assert.equal(api.isEnabled('outline'), true, '远端更新的意见（2000>1000）应采纳')
+    assert.equal(api.isEnabled('notify'), false, '远端更旧的意见（500<1000）不得改写本地')
+    assert.equal(api.isEnabled('chatwidth'), false, '本地从未改过（ts 0）→ 远端意见直接生效')
+    assert.equal(api.isEnabled('no-such-feature'), true, '未知 id 忽略')
+    assert.deepEqual(seen, [null], '合并应广播 null 全量刷新')
+    const saved = JSON.parse(store.get(api.STORAGE_KEY))
+    assert.deepEqual(saved.off.sort(), ['chatwidth', 'notify'], '合并结果持久化')
+    assert.equal(saved.stamps.outline, 2000, '采纳的意见带走远端 ts')
+    assert.equal(saved.stamps.chatwidth, 3000)
+    assert.equal(calls.filter(x => x.endsWith('GET')).length, 1, '仅一次 GET')
+    stop()
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  console.log('ok  cross-device prefs LWW merge')
+}
+
 console.log('settings: all tests passed')

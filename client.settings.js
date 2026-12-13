@@ -116,28 +116,39 @@
     const lsSet = (key, val) => { try { localStorage.setItem(key, val) } catch { /* 内存态兜底 */ } }
     const lsDel = (key) => { try { localStorage.removeItem(key) } catch { /* 忽略 */ } }
 
-    /* 读「关闭集」：新键存在即以新键为准（损坏 → 全默认）；
-       新键不存在 → 一次性迁移旧散键（'off' → 关闭），并把迁移结果固化。 */
-    const readDisabled = () => {
+    /* 读「关闭集 + 逐键时间戳」：新键存在即以新键为准（损坏 → 全默认）；
+       新键不存在 → 一次性迁移旧散键（'off' → 关闭），并把迁移结果固化。
+       stamps = 每个被改过键的最近意见时间——跨端同步逐键 LWW 的本地时钟
+       （旧格式无 stamps → 全 0，远端意见直接胜出，天然前向兼容）。 */
+    const readStored = () => {
       const raw = lsGet(STORAGE_KEY)
       if (raw !== null) {
         try {
           const parsed = JSON.parse(raw)
           if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.off)) {
-            return parsed.off.filter(x => typeof x === 'string' && REGISTRY.has(x))
+            const off = parsed.off.filter(x => typeof x === 'string' && REGISTRY.has(x))
+            const stamps = {}
+            if (parsed.stamps !== null && typeof parsed.stamps === 'object' && !Array.isArray(parsed.stamps)) {
+              for (const [k, v] of Object.entries(parsed.stamps)) {
+                if (REGISTRY.has(k) && Number.isFinite(v)) stamps[k] = v
+              }
+            }
+            return { off, stamps }
           }
         } catch { /* 损坏 → 全默认 */ }
-        return []
+        return { off: [], stamps: {} }
       }
       const off = []
       for (const [id, key] of Object.entries(LEGACY_KEYS)) {
         if (REGISTRY.has(id) && lsGet(key) === 'off') off.push(id)
       }
-      return off
+      return { off, stamps: {} }
     }
-    const persist = () => lsSet(STORAGE_KEY, JSON.stringify({ off: [...disabled] }))
+    const persist = () => lsSet(STORAGE_KEY, JSON.stringify({ off: [...disabled], stamps }))
 
-    let disabled = new Set(readDisabled())
+    const stored0 = readStored()
+    let disabled = new Set(stored0.off)
+    let stamps = { ...stored0.stamps }
     if (lsGet(STORAGE_KEY) === null && disabled.size > 0) persist()
 
     /* 尽力判定文案语言：非 zh 开头的 navigator.language 用英文，其余中文。 */
@@ -171,18 +182,26 @@
       if (want === !disabled.has(id)) return
       if (want) disabled.delete(id)
       else disabled.add(id)
+      stamps[id] = Date.now()
       persist()
+      schedulePush()
       notify(id)
     }
     const toggle = (id) => setEnabled(id, !isEnabled(id))
     const reset = () => {
+      /* 重置也是意见：被清掉的键打上时间戳，胜过远端更早的 off。 */
+      const ts = Date.now()
+      for (const id of disabled) stamps[id] = ts
       disabled = new Set()
       persist()
+      schedulePush()
       for (const key of Object.values(LEGACY_KEYS)) lsDel(key)
       notify(null)
     }
     const reload = () => {
-      disabled = new Set(readDisabled())
+      const stored = readStored()
+      disabled = new Set(stored.off)
+      stamps = { ...stored.stamps }
       notify(null)
     }
     const subscribe = (cb) => {
@@ -190,10 +209,78 @@
       return () => { listeners.delete(cb) }
     }
 
+    /* ── 跨端同步：功能开关是「服务级观点」，同一服务两端（origin 分区
+       各有一份 localStorage，端口漂移桌面自己都丢）口径应一致。经宿主
+       路由 /titlebar-tools/prefs 落同一份（与片段库同构）：
+       - 推送：本地改动 600ms 防抖 POST 全量意见（id → { off, ts }）；
+       - 拉取：resync() GET → 逐键 last-write-wins（远端 ts 严格更新才
+         采纳；并集会复活已关的键，故不用），合并落盘 + 广播 null，合并
+         期间回声抑制（不回推）；宿主为空且本地有意见时播种；
+       - 时机：启动 + 设置面打开（无跨端推送通道，两端不同时开着改是
+         常态）；fetch 失败静默——本地仍是事实源（离线纯本地）。
+       时钟偏移：分钟级无害（旧意见偶尔获胜，下次改动自会纠正）。 ── */
+    let syncPushTimer = 0
+    let suppressPush = false
+    const schedulePush = () => {
+      if (suppressPush) return
+      if (syncPushTimer !== 0) clearTimeout(syncPushTimer)
+      syncPushTimer = setTimeout(() => {
+        syncPushTimer = 0
+        const opinions = {}
+        for (const [id, ts] of Object.entries(stamps)) opinions[id] = { off: disabled.has(id), ts }
+        try {
+          void fetch('/titlebar-tools/prefs', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ prefs: opinions }),
+          }).catch(() => { /* 失败静默 */ })
+        } catch { /* fetch 不可用：纯本地 */ }
+      }, 600)
+    }
+    const applyRemote = (remote) => {
+      const next = new Set(disabled)
+      for (const [id, op] of Object.entries(remote)) {
+        if (!REGISTRY.has(id) || op === null || typeof op !== 'object') continue
+        const ts = Number(op.ts)
+        if (!Number.isFinite(ts) || ts <= (stamps[id] ?? 0)) continue
+        stamps[id] = ts
+        const wantOff = op.off === true
+        if (wantOff) next.add(id)
+        else next.delete(id)
+      }
+      disabled = next
+      persist()
+      notify(null)
+    }
+    const resync = async () => {
+      try {
+        const response = await fetch('/titlebar-tools/prefs', { cache: 'no-store' })
+        if (response.ok !== true) return
+        const data = await response.json()
+        if (data === null || typeof data !== 'object') return
+        const remote = data.prefs
+        if (remote === null || remote === undefined) {
+          /* 宿主还没有意见：本地有则播种过去。 */
+          if (Object.keys(stamps).length > 0) schedulePush()
+          return
+        }
+        if (typeof remote !== 'object' || Array.isArray(remote)) return
+        suppressPush = true
+        try { applyRemote(remote) } finally { suppressPush = false }
+        /* 本地存在宿主没有 / 更新的意见（如离线时改过）：补推一次。 */
+        let localNewer = false
+        for (const [id, ts] of Object.entries(stamps)) {
+          const r = remote[id]
+          if (!(r !== null && typeof r === 'object' && Number.isFinite(r.ts) && r.ts >= ts)) { localNewer = true; break }
+        }
+        if (localNewer) schedulePush()
+      } catch { /* 静默：本地仍是事实源 */ }
+    }
+
     const label = (f) => f[lang()]
     const desc = (f) => f['desc' + (lang() === 'en' ? 'En' : 'Zh')]
     const groupLabel = (g) => g[lang()]
 
-    return { STORAGE_KEY, FEATURES, GROUPS, isEnabled, setEnabled, toggle, reset, reload, subscribe, lang, label, desc, groupLabel }
+    return { STORAGE_KEY, FEATURES, GROUPS, isEnabled, setEnabled, toggle, reset, reload, resync, subscribe, lang, label, desc, groupLabel }
   },
 })

@@ -169,6 +169,11 @@
       if (backdrop !== null) return
       renderTheme()
       renderFeats()
+      /* 打开即拉远端意见（功能开关跨端同步）：合并完成后抽屉仍开着则
+         重渲染功能行，桌面 / 其他端改的开关这里即时可见。 */
+      void Settings?.resync?.().then(() => {
+        if (backdrop !== null) renderFeats()
+      }).catch(() => { /* 静默 */ })
       sheet.hidden = false
       backdrop = el('div', 'dsh-mob-set-backdrop')
       backdrop.addEventListener('click', () => { close() })

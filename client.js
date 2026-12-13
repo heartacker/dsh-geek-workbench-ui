@@ -43,6 +43,9 @@
         /* 设置模块最先装载：所有功能开关的单一事实源（注册表 + 持久化 +
            订阅广播），client.js 与各 chunk 按 isEnabled 守卫 / 联动。 */
         const settings = await require.async('./client.settings.js')
+        /* 功能开关跨端同步：启动即拉一次宿主意见（逐键 LWW 合并；失败
+           静默——本地仍是事实源，详见 client.settings.js 尾部同步块）。 */
+        void settings.resync?.()
         const { CSS } = await require.async('./client.styles.js')
         /* 全端样式注入：手机端同样依赖这批类名（诊断模态 / toast 等）。
            不能住进桌面控件条的 effect——手机上它提前返回，CSS 缺失的
@@ -3313,6 +3316,11 @@
               renderPrefRows()
               renderSettingsRows()
               renderFeatureRows()
+              /* 打开即拉远端意见（跨端同步）：合并完成后若面板仍开着则
+                 重渲染功能行，手机上改的开关这里即时可见。 */
+              void settings.resync?.().then(() => {
+                if (!settingsPanel.hidden) renderFeatureRows()
+              }).catch(() => { /* 静默 */ })
               void modulesDiag.activate() /* 诊断页签数据即时刷新 */
               const rect = settingsButton.getBoundingClientRect()
               const width = settingsPanel.getBoundingClientRect().width
