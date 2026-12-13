@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { authzBlockedHtml, authzBlockReason, authzCodeState, authzWaitingHtml, clientIpOf, createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, makeAuthzCode, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeAuthzCodes, sanitizeAuthzSessions, sanitizeMobileKeys } from '../index.js'
+import { authzBlockedHtml, authzBlockReason, authzCodeState, authzWaitingHtml, clientIpOf, createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, makeAuthzCode, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeAuthzCodes, sanitizeAuthzSessions, sanitizeInputHist, sanitizeMobileKeys, sanitizePrefs } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -394,6 +394,63 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
     upstream.close()
   }
   console.log('ok  转发器 IP 门禁 + 敲门豁免 + XFF')
+}
+
+/* ── 10. 功能开关意见白名单化（纯函数） ────────────────────────────── */
+{
+  assert.equal(sanitizePrefs(null), null, '非对象 → null')
+  assert.equal(sanitizePrefs('x'), null)
+  assert.equal(sanitizePrefs([]), null, '数组 → null')
+  assert.deepEqual(sanitizePrefs({}), {}, '空对象 = 空意见集（合法）')
+
+  const kept = sanitizePrefs({
+    'auto-continue': { off: true, ts: 1700000000000 },
+    'snippets': { off: false, ts: 1.9 },
+    'bad-off': { off: 'yes', ts: 1 },          // off 非布尔 → 丢弃
+    '': { off: true, ts: 1 },                  // 空 id → 丢弃
+    junk: 'not-an-object',                     // 值非对象 → 丢弃
+    'bad-ts': { off: true, ts: 'abc' },        // ts 非法 → 兜底 0
+  })
+  assert.deepEqual(kept, {
+    'auto-continue': { off: true, ts: 1700000000000 },
+    snippets: { off: false, ts: 1 },
+    'bad-ts': { off: true, ts: 0 },
+  }, '畸形键丢弃、非法 ts 兜底 0、小数 ts 取整')
+
+  const many = {}
+  for (let i = 0; i < 300; i++) many['f' + i] = { off: true, ts: i }
+  assert.equal(Object.keys(sanitizePrefs(many)).length, 256, '意见数封顶 256')
+  console.log('ok  sanitizePrefs')
+}
+
+/* ── 11. 输入历史白名单化（纯函数） ────────────────────────────────── */
+{
+  assert.equal(sanitizeInputHist(null), null, '非对象 → null')
+  assert.equal(sanitizeInputHist('x'), null)
+  assert.deepEqual(sanitizeInputHist({}), {})
+
+  const kept = sanitizeInputHist({
+    'ses-abc123': [
+      { t: '继续', ts: 100 },
+      { t: '', ts: 1 },                        // 空文本 → 丢弃
+      { t: 'x'.repeat(2001), ts: 1 },          // 超长 → 丢弃
+      'plain-string',                          // 非对象 → 丢弃
+      { ts: 5 },                               // 无 t → 丢弃
+      { t: 'ok', ts: 'x' },                    // ts 非法 → 兜底 0
+    ],
+    '': [{ t: 'a', ts: 1 }],                   // 空 sid → 丢弃
+    'not-array': 'junk',                       // 值非数组 → 丢弃
+  })
+  assert.deepEqual(kept, { 'ses-abc123': [{ t: '继续', ts: 100 }, { t: 'ok', ts: 0 }] })
+
+  const long = []
+  for (let i = 0; i < 80; i++) long.push({ t: 'cmd-' + i, ts: i })
+  assert.equal(sanitizeInputHist({ s: long }).s.length, 50, '每会话封顶 50 条')
+
+  const manySessions = {}
+  for (let i = 0; i < 250; i++) manySessions['s' + i] = [{ t: 'x', ts: i }]
+  assert.equal(Object.keys(sanitizeInputHist(manySessions)).length, 200, '会话数封顶 200')
+  console.log('ok  sanitizeInputHist')
 }
 
 console.log('全部通过')

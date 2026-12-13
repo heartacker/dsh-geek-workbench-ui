@@ -111,6 +111,51 @@ export const sanitizeSnippets = (value) => {
   return out
 }
 
+/** 白名单化功能开关意见（跨端同步路由 6 用，纯函数供测试）：
+ *  { <功能id>: { off, ts } }——合并语义归端侧（逐键 last-write-wins），
+ *  服务端只做事实存储。畸形键丢弃、数量封顶 256（id ≤64 字符、off 布尔、
+ *  ts 非负整数，非法 ts 兜底 0）。 */
+export const sanitizePrefs = (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const out = {}
+  let count = 0
+  for (const [id, op] of Object.entries(value)) {
+    if (typeof id !== 'string' || id.length === 0 || id.length > 64) continue
+    if (op === null || typeof op !== 'object' || Array.isArray(op)) continue
+    if (typeof op.off !== 'boolean') continue
+    const ts = Number(op.ts)
+    out[id] = { off: op.off, ts: Number.isFinite(ts) && ts >= 0 ? Math.floor(ts) : 0 }
+    count += 1
+    if (count >= 256) break
+  }
+  return out
+}
+
+/** 白名单化输入历史（跨端同步路由 7 用，纯函数供测试）：
+ *  { <会话id>: [{ t, ts }] }——每会话至多 50 条、条目文本 1–2000 字符、
+ *  ts 非负整数；至多 200 个会话（超出整键丢弃，端侧按需重推）。 */
+export const sanitizeInputHist = (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const out = {}
+  let sessions = 0
+  for (const [sid, entries] of Object.entries(value)) {
+    if (typeof sid !== 'string' || sid.length === 0 || sid.length > 128) continue
+    if (!Array.isArray(entries)) continue
+    const list = []
+    for (const item of entries) {
+      if (item === null || typeof item !== 'object') continue
+      if (typeof item.t !== 'string' || item.t.length === 0 || item.t.length > 2000) continue
+      const ts = Number(item.ts)
+      list.push({ t: item.t, ts: Number.isFinite(ts) && ts >= 0 ? Math.floor(ts) : 0 })
+      if (list.length >= 50) break
+    }
+    out[sid] = list
+    sessions += 1
+    if (sessions >= 200) break
+  }
+  return out
+}
+
 /* ==================== ctbTurnEnd 会话投影（自动继续的后台信号源）====================
    宿主侧折叠 turn/start|turn/end 事件，输出「最后一轮是否停在输出 token 截断」
    的 4 字段极小状态，经 session-projection seam 自动下发到**所有挂载会话**
@@ -1397,6 +1442,128 @@ export function apply(ctx) {
       res.end()
     },
   }), 'titlebar-tools: GET|POST /titlebar-tools/snippets')
+
+  /* 路由 6  GET/POST /titlebar-tools/prefs —— 功能开关跨端同步。
+     功能开关是「服务级观点」（auto-continue / 片段 / 通知…开不开），
+     同一服务的两端（桌面 127.0.0.1 / 手机 10.x.x.x，origin 分区各有一份
+     localStorage，端口漂移桌面自己都丢）口径应一致。与片段库同构：
+     宿主只做白名单化事实存储（~/.dsh/titlebar-tools-prefs.json，0o600），
+     合并语义（逐键 last-write-wins）归端侧。GET 回 { prefs | null }；
+     POST 收 { prefs } 整包覆盖（客户端推送自己的全量意见）。 */
+  const PREFS_FILE = join(homedir(), '.dsh', 'titlebar-tools-prefs.json')
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/prefs',
+    handler: (req, res) => {
+      const rejection = ctx.connection.requestRejection(req)
+      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+      const sendJson = (status, payload) => {
+        res.statusCode = status
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(payload))
+      }
+      if (req.method === 'GET') {
+        let prefs = null
+        try { prefs = sanitizePrefs(JSON.parse(readFileSync(PREFS_FILE, 'utf8'))?.prefs) ?? null } catch { /* 无文件 = null */ }
+        sendJson(200, { prefs })
+        return
+      }
+      if (req.method === 'POST') {
+        let body = ''
+        let oversized = false
+        req.on('data', (chunk) => {
+          body += chunk
+          if (body.length > 1024 * 1024) { oversized = true; req.destroy() }
+        })
+        req.on('end', () => {
+          if (oversized) { res.statusCode = 413; res.end(); return }
+          let prefs
+          try { prefs = sanitizePrefs(JSON.parse(body)?.prefs) } catch { prefs = null }
+          if (prefs === null) { sendJson(400, { error: 'bad payload' }); return }
+          try {
+            mkdirSync(dirname(PREFS_FILE), { recursive: true })
+            writeFileSync(PREFS_FILE, JSON.stringify({ prefs }, null, 2), { encoding: 'utf8', mode: 0o600 })
+            sendJson(200, { ok: true, count: Object.keys(prefs).length })
+          } catch { sendJson(500, { error: 'write failed' }) }
+        })
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    },
+  }), 'titlebar-tools: GET|POST /titlebar-tools/prefs')
+
+  /* 路由 7  GET/PUT /titlebar-tools/input-hist —— 输入历史跨端同步。
+     输入历史挂在会话上、会话本就同源——桌面打过的命令手机 ↑ 也该翻得到。
+     按会话懒拉：GET ?session=<sid> 回 { session, entries | null }（null =
+     宿主没有该会话，端侧有则补推）；PUT 收 { session, entries } 只更新
+     该会话（读改写整文件，~/.dsh/titlebar-tools-input-hist.json，0o600）；
+     会话数超 200 时按各会话最新条目时间淘汰最老。草稿不走这里：
+     「正在打字」是端态，两端并发写、LWW 会静默吃掉一边的字。 */
+  const INPUT_HIST_FILE = join(homedir(), '.dsh', 'titlebar-tools-input-hist.json')
+  const readHistMap = () => {
+    try { return sanitizeInputHist(JSON.parse(readFileSync(INPUT_HIST_FILE, 'utf8'))?.hist) ?? {} } catch { return {} }
+  }
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/titlebar-tools/input-hist',
+    handler: (req, res) => {
+      const rejection = ctx.connection.requestRejection(req)
+      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
+      const sendJson = (status, payload) => {
+        res.statusCode = status
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(payload))
+      }
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      if (req.method === 'GET') {
+        const sid = query.get('session') ?? ''
+        if (sid === '' || sid.length > 128) { sendJson(400, { error: 'bad session' }); return }
+        const map = readHistMap()
+        sendJson(200, { session: sid, entries: map[sid] ?? null })
+        return
+      }
+      if (req.method === 'PUT') {
+        let body = ''
+        let oversized = false
+        req.on('data', (chunk) => {
+          body += chunk
+          if (body.length > 1024 * 1024) { oversized = true; req.destroy() }
+        })
+        req.on('end', () => {
+          if (oversized) { res.statusCode = 413; res.end(); return }
+          let sid = ''
+          let entries = null
+          try {
+            const parsed = JSON.parse(body)
+            sid = typeof parsed?.session === 'string' ? parsed.session : ''
+            entries = parsed?.entries
+          } catch { /* 走 400 */ }
+          if (sid === '' || sid.length > 128) { sendJson(400, { error: 'bad session' }); return }
+          const sanitized = sanitizeInputHist({ [sid]: entries })[sid]
+          if (sanitized === undefined) { sendJson(400, { error: 'bad payload' }); return }
+          try {
+            const map = readHistMap()
+            map[sid] = sanitized
+            const keys = Object.keys(map)
+            if (keys.length > 200) {
+              const ranked = keys.map(k => [k, map[k].reduce((m, e) => Math.max(m, e.ts), 0)])
+                .sort((a, b) => b[1] - a[1])
+              for (const [k] of ranked.slice(200)) delete map[k]
+            }
+            mkdirSync(dirname(INPUT_HIST_FILE), { recursive: true })
+            writeFileSync(INPUT_HIST_FILE, JSON.stringify({ hist: map }, null, 2), { encoding: 'utf8', mode: 0o600 })
+            sendJson(200, { ok: true, count: sanitized.length })
+          } catch { sendJson(500, { error: 'write failed' }) }
+        })
+        return
+      }
+      res.statusCode = 405
+      res.end()
+    },
+  }), 'titlebar-tools: GET|PUT /titlebar-tools/input-hist')
 
   /* 服务器切换（换心不换皮）：清单 / 预检 / 解析 / 导出路由。 */
   applyServerSwitcher(ctx)
