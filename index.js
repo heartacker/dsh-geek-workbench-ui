@@ -784,14 +784,19 @@ export const sanitizeAuthzSessions = (value) => {
 }
 
 /** 纯函数供测试：该 IP 是否被授权门禁拦下（撤销 / 到期 → 原因，否则
- *  null）。黑名单语义——没有会话记录的 IP（本机 / 其他设备）一律放行。 */
+ *  null）。黑名单语义——没有会话记录的 IP（本机 / 其他设备）一律放行。
+ *  只看该 IP「最新」一条会话：同一设备重新授权时，旧的撤销 / 到期记录
+ *  不拖累新会话（否则二次授权会被旧记录永久拦死——实测踩坑）。 */
 export const authzBlockReason = (sessions, ip, now = Date.now()) => {
   if (typeof ip !== 'string' || ip === '' || !Array.isArray(sessions)) return null
+  let latest = null
   for (const entry of sessions) {
     if (entry.ip !== ip) continue
-    if (entry.revoked === true) return 'revoked'
-    if ((Number(entry.expiresAt) || 0) <= now) return 'expired'
+    if (latest === null || (Number(entry.approvedAt) || 0) >= (Number(latest.approvedAt) || 0)) latest = entry
   }
+  if (latest === null) return null
+  if (latest.revoked === true) return 'revoked'
+  if ((Number(latest.expiresAt) || 0) <= now) return 'expired'
   return null
 }
 

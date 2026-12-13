@@ -340,6 +340,14 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now + 1000, revoked: true }], '10.0.0.5', now), 'revoked', '撤销 → 拦')
   assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now - 1, revoked: false }], '10.0.0.5', now), 'expired', '到期 → 拦')
   assert.equal(authzBlockReason([{ id: 's', ip: '10.0.0.5', expiresAt: now + 1000, revoked: false }], '10.0.0.9', now), null, '无记录 IP 放行（不误伤本机 / 其他设备）')
+  assert.equal(authzBlockReason([
+    { id: 'old', ip: '10.0.0.5', approvedAt: 100, expiresAt: now + 1000, revoked: true },
+    { id: 'new', ip: '10.0.0.5', approvedAt: 200, expiresAt: now + 1000, revoked: false },
+  ], '10.0.0.5', now), null, '同 IP 重新授权：最新会话生效，旧撤销记录不拖累')
+  assert.equal(authzBlockReason([
+    { id: 'old', ip: '10.0.0.5', approvedAt: 100, expiresAt: now + 1000, revoked: false },
+    { id: 'new', ip: '10.0.0.5', approvedAt: 200, expiresAt: now + 1000, revoked: true },
+  ], '10.0.0.5', now), 'revoked', '最新会话被撤销 → 拦（新记录为准，不看成次）')
   assert.equal(authzBlockReason(undefined, '10.0.0.5', now), null)
 
   assert.equal(clientIpOf({ headers: { 'x-forwarded-for': '10.1.2.3, 10.0.0.1' }, socket: { remoteAddress: '127.0.0.1' } }), '10.1.2.3', 'XFF 首个 = 真实拨号 IP')
