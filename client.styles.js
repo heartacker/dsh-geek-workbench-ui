@@ -280,6 +280,7 @@
       '.dsh-ctb-share .authz .aqr { width: 72px; height: 72px; background: #fff; border-radius: 6px; padding: 3px; display: block; flex: 0 0 auto }',
       '.dsh-ctb-share .authz .acode-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start }',
       '.dsh-ctb-share .authz .acode-num { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 15px; letter-spacing: 2px; color: var(--dsw-alias-label-primary); font-weight: 600 }',
+      '.dsh-ctb-share .authz .acode-url { font-size: 10px; line-height: 1.45; color: var(--dsw-alias-label-tertiary); word-break: break-all; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }',
       '.dsh-ctb-share .authz .acode-meta { font-size: 11px; color: var(--dsw-alias-label-tertiary) }',
       '.dsh-ctb-share .authz .aops { display: flex; gap: 4px; flex: 0 0 auto }',
       '.dsh-ctb-share .authz .aops button { height: 22px; padding: 0 8px; border: 0; border-radius: 5px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font: inherit; font-size: 11px; cursor: default }',

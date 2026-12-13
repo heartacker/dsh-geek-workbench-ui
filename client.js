@@ -1073,6 +1073,11 @@
               const num = document.createElement('div')
               num.className = 'acode-num'
               num.textContent = active.code
+              /* 授权链接直接上屏（无 token，敏感度只等于那 8 位码——已在
+                 上方大字展示）：去协议头防两行晃动。 */
+              const urlEl = document.createElement('div')
+              urlEl.className = 'acode-url'
+              urlEl.textContent = (shareBase + '/titlebar-tools/authz-entry?code=' + active.code).replace(/^http:\/\//i, '')
               const left = Math.max(0, Math.round((Number(active.expiresAt) - now) / 1000))
               const meta = document.createElement('div')
               meta.className = 'acode-meta'
@@ -1097,7 +1102,10 @@
               qr.className = 'aqr'
               qr.alt = '授权二维码'
               qr.src = shareQuery({ network: shareNetwork, format: 'qr', mode: 'authz', code: active.code })
-              box.append(qr, num, meta, ops)
+              const main = document.createElement('div')
+              main.className = 'acode-main'
+              main.append(num, urlEl, meta, ops)
+              box.append(qr, main)
               authzBody.appendChild(box)
             }
             const knocks = pendingCodes.filter((item) => typeof item.ip === 'string' && item.ip !== '')
