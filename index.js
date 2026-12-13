@@ -1254,6 +1254,14 @@ export function apply(ctx) {
     path: '/titlebar-tools/authz-poll',
     handler: (req, res) => {
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+      /* sendJson 是各路由处理器内的局部辅助（作用域不跨界）——这里必须有
+         自己的一份，否则轮询一进来就 ReferenceError → 分发器 400 空响应。 */
+      const sendJson = (status, payload) => {
+        res.statusCode = status
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(payload))
+      }
       const clientIp = clientIpOf(req)
       const gate = authzLimiter.isBlocked(clientIp)
       if (gate.blocked) {
