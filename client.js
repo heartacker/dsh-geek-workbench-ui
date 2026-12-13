@@ -833,7 +833,6 @@
             '    <div class="row">',
             '      <button type="button" class="copy">复制链接</button>',
             '      <button type="button" class="open">浏览器打开</button>',
-            '      <button type="button" class="authzbtn">授权接入</button>',
             '      <button type="button" class="reset" hidden>重置全部</button>',
             '    </div>',
             '  </div>',
@@ -842,8 +841,16 @@
             '    <div class="devices" hidden></div>',
             '  </div>',
             '</div>',
-            /* 授权接入（临时访客批准制）：一次性码 + 等待审批 + 随时断开。 */
-            '<div class="authz" hidden></div>',
+            /* 授权接入（临时访客批准制）：收起 = 一条细杆（与「添加设备」
+               行同款视觉），展开后内容与卡片流融为一体。 */
+            '<div class="authz">',
+            '  <button type="button" class="atoggle">',
+            '    <span class="atico">🔑</span>',
+            '    <span class="atxt">授权接入 · 临时访客批准制</span>',
+            '    <span class="achev">▾</span>',
+            '  </button>',
+            '  <div class="abody" hidden></div>',
+            '</div>',
           ].join('')
           const shareNets = connectPanel.querySelector('.chead .nets')
           const shareTitle = sharePanel.querySelector('.title')
@@ -998,7 +1005,8 @@
              本机【接受】后对方页面自动进入（默认 4 小时）→ 随时可【断开】
              （转发器 IP 门禁立即掐断 HTTP 与活 WebSocket）。 */
           const shareAuthz = sharePanel.querySelector('.authz')
-          const authzBtn = sharePanel.querySelector('.authzbtn')
+          const authzToggle = sharePanel.querySelector('.atoggle')
+          const authzBody = sharePanel.querySelector('.abody')
           let authzData = null
           let authzOpen = false
           const authzSeenPending = new Set()
@@ -1036,21 +1044,17 @@
             }
           }
           const renderAuthz = () => {
-            shareAuthz.hidden = !authzOpen
+            authzBody.hidden = !authzOpen
+            shareAuthz.toggleAttribute('data-open', authzOpen)
             if (!authzOpen) return
-            shareAuthz.replaceChildren()
+            authzBody.replaceChildren()
             const codes = Array.isArray(authzData?.codes) ? authzData.codes : []
             const sessions = Array.isArray(authzData?.sessions) ? authzData.sessions : []
             const now = Date.now()
-            const head = document.createElement('div')
-            head.className = 'ahead'
-            head.innerHTML = '<span>授权接入 · 临时访客</span><button type="button" class="aclose">收起</button>'
-            head.querySelector('.aclose').onclick = () => { authzOpen = false; renderAuthz() }
-            shareAuthz.appendChild(head)
             const note = document.createElement('div')
             note.className = 'anote'
             note.textContent = '生成一次性授权码给访客——TA 打开链接后需你点「接受」才能进入；接受后随时可「断开」。'
-            shareAuthz.appendChild(note)
+            authzBody.appendChild(note)
             const pendingCodes = codes.filter((item) => authzStateOf(item, now) === 'pending')
             const active = pendingCodes.length > 0 ? pendingCodes[pendingCodes.length - 1] : null
             const shareBase = shareData !== null && typeof shareData.ip === 'string'
@@ -1062,7 +1066,7 @@
               gen.className = 'agen'
               gen.textContent = '生成授权链接'
               gen.onclick = () => { void authzAction({ action: 'authz-new' }, '已生成——把链接 / 二维码给对方，TA 打开后你在这里点「接受」') }
-              shareAuthz.appendChild(gen)
+              authzBody.appendChild(gen)
             } else {
               const box = document.createElement('div')
               box.className = 'acode'
@@ -1093,15 +1097,15 @@
               qr.className = 'aqr'
               qr.alt = '授权二维码'
               qr.src = shareQuery({ network: shareNetwork, format: 'qr', mode: 'authz', code: active.code })
-              box.append(num, meta, ops, qr)
-              shareAuthz.appendChild(box)
+              box.append(qr, num, meta, ops)
+              authzBody.appendChild(box)
             }
             const knocks = pendingCodes.filter((item) => typeof item.ip === 'string' && item.ip !== '')
             if (knocks.length > 0) {
               const title = document.createElement('div')
               title.className = 'alist-t'
               title.textContent = '等待确认'
-              shareAuthz.appendChild(title)
+              authzBody.appendChild(title)
               for (const item of knocks) {
                 const row = document.createElement('div')
                 row.className = 'arow knock'
@@ -1121,14 +1125,14 @@
                 no.onclick = () => { void authzAction({ action: 'authz-deny', id: item.id }, '已拒绝——对方页面会显示被拒绝') }
                 opsEl.append(yes, no)
                 row.appendChild(opsEl)
-                shareAuthz.appendChild(row)
+                authzBody.appendChild(row)
               }
             }
             if (sessions.length > 0) {
               const title = document.createElement('div')
               title.className = 'alist-t'
               title.textContent = '已授权访客'
-              shareAuthz.appendChild(title)
+              authzBody.appendChild(title)
               for (const session of sessions.slice().reverse()) {
                 const expired = (Number(session.expiresAt) || 0) <= now
                 const row = document.createElement('div')
@@ -1149,7 +1153,7 @@
                   opsEl.appendChild(bye)
                   row.appendChild(opsEl)
                 }
-                shareAuthz.appendChild(row)
+                authzBody.appendChild(row)
               }
             }
           }
@@ -1169,11 +1173,13 @@
                   showToast('有访客在请求授权接入（' + item.ip + '）——打开连接中心处理')
                 }
               }
-              connectButton.dataset.authz = knocks.length > 0 ? String(knocks.length) : ''
+              /* 无待审批时彻底移除属性——[data-authz] 只看存在性，空值也会渲染空徽章。 */
+              if (knocks.length > 0) connectButton.dataset.authz = String(knocks.length)
+              else connectButton.removeAttribute('data-authz')
               if (authzOpen) renderAuthz()
             } catch { /* 静默：下一轮再试 */ }
           }
-          authzBtn.onclick = () => {
+          authzToggle.onclick = () => {
             authzOpen = !authzOpen
             if (authzOpen) void authzPoll()
             else renderAuthz()
