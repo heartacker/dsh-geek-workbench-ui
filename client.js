@@ -1039,8 +1039,10 @@
               }
               renderAuthz()
               if (typeof okToast === 'string') showToast(okToast)
+              return data
             } catch (error) {
               showToast('授权操作失败：' + String(error?.message ?? error))
+              return null
             }
           }
           const renderAuthz = () => {
@@ -1065,7 +1067,18 @@
               gen.type = 'button'
               gen.className = 'agen'
               gen.textContent = '生成授权链接'
-              gen.onclick = () => { void authzAction({ action: 'authz-new' }, '已生成——把链接 / 二维码给对方，TA 打开后你在这里点「接受」') }
+              gen.onclick = () => { void (async () => {
+                /* 生成即复制：链接马上进剪贴板，粘贴就能发给对方。 */
+                const data = await authzAction({ action: 'authz-new' })
+                if (data === null) return
+                const fresh = Array.isArray(data.codes) ? data.codes[data.codes.length - 1] : undefined
+                if (fresh === undefined) return
+                const url = shareBase + '/titlebar-tools/authz-entry?code=' + fresh.code
+                const copied = await copyShareUrl(url)
+                showToast(copied
+                  ? '已生成并复制到剪贴板——直接粘贴发给对方（10 分钟内有效）'
+                  : '已生成——链接已显示在下方，点「复制链接」再取')
+              })() }
               authzBody.appendChild(gen)
             } else {
               const box = document.createElement('div')
