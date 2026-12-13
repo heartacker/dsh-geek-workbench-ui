@@ -1025,7 +1025,10 @@
             return browser === '' ? os : os + ' · ' + browser
           }
           const authzRequest = async (params) => {
-            const response = await fetch(shareQuery(params), { cache: 'no-store' })
+            /* 路由 2 先校验 network 才会走到 action 分支——授权请求必须
+               带上当前网络，否则服务端只会返回网络清单（历史 bug：生成
+               「看起来成功」实则什么都没创建）。 */
+            const response = await fetch(shareQuery({ network: shareNetwork, ...params }), { cache: 'no-store' })
             const data = await response.json().catch(() => ({}))
             if (!response.ok || data.error !== undefined) throw new Error(data?.error ?? 'HTTP ' + String(response.status))
             return data
