@@ -37,8 +37,16 @@
        经 require.async 装载（文件名受 CLIENT_CHUNK 约束：扁平、包根、client.*.js）。 */
     return {
       /* modules = 客户端模块系统（dsh-client-modules 提供）：模块诊断读
-         entries 失败列表与重试入口（cordis 服务属性铁律——必须声明）。 */
-      inject: ['theme', 'layout', 'uiWorkspace', 'sessions', 'uiSession', 'sidebarRight', 'slots', 'locale', 'modules'],
+         entries 失败列表与重试入口（cordis 服务属性铁律——必须声明）。
+         DSH 0.3.0 起 sessionStatus 从 uiSession 服务本体拆成独立子服务
+         uiSession.sessionStatus（新包 dsh-client-ui-session-status 提供，
+         经 ui-conversation 传递装载）：读 ctx.uiSession.sessionStatus 必须
+         按全名声明，只声明 uiSession 会被 cordis 访问守卫拦下（cannot get
+         property "uiSession.sessionStatus" without inject），整个客户端
+         模块加载失败。remote / remote.sessionStatus 同理——「全标已读」
+         改走官方 sessionStatus Remote 的 mark（旧
+         uiSession.markCompletionRead 已移除）。 */
+      inject: ['theme', 'layout', 'uiWorkspace', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'sidebarRight', 'slots', 'locale', 'modules', 'remote', 'remote.sessionStatus'],
       async apply(ctx) {
         /* 设置模块最先装载：所有功能开关的单一事实源（注册表 + 持久化 +
            订阅广播），client.js 与各 chunk 按 isEnabled 守卫 / 联动。 */
@@ -2516,7 +2524,12 @@
               markBtn.addEventListener('click', () => {
                 for (const r of rows) {
                   if (!r.pending && !r.running) {
-                    try { ctx.uiSession.markCompletionRead?.(r.id) } catch { /* 忽略 */ }
+                    /* DSH 0.3.0：官方 uiSession.markCompletionRead 已移除
+                       （改为可见主视图自动确认已读），改走 sessionStatus
+                       Remote 的 mark——read 语义同旧按钮：清 manualUnread
+                       且 readTurn 推进到 completedTurn；宿主把 throughTurn
+                       钳到 completedTurn，传上界即可，失败静默。 */
+                    try { void ctx.remote.sessionStatus.mark(r.id, { type: 'read', throughTurn: Number.MAX_SAFE_INTEGER }).catch(() => {}) } catch { /* 忽略 */ }
                   }
                 }
                 scheduleRenderTabs()

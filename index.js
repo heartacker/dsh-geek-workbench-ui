@@ -2,8 +2,11 @@
  * dsh-titlebar-tools 宿主半。
  *
  * 路由 1  GET /titlebar-tools/web-url
- *   「浏览器打开 Web 版」（桌面实例的回环地址）：connection.requestRejection
- *   认证守卫后，返回 connection.authenticatedUrl(webApp.getAdvertisedUrl())。
+ *   「浏览器打开 Web 版」（桌面实例的回环地址）：0.3 起 webServer 路由缺省
+ *   required 认证（未认证请求进不了处理器，无需路由内守卫），返回
+ *   authenticatedUrl(webApp.getAdvertisedUrl())——0.3 的
+ *   connection.authenticatedUrl 已移除，改经 webserver/entry-url 现场收集
+ *   进程 token（见 apply 前的助手注释）。
  *
  * 路由 2  GET /titlebar-tools/web-server[?network=lan|pgy][&format=qr][&action=stop]
  *   「手机访问」面板的数据源：手机直连桌面宿主自身——同一宿主、同一批实时
@@ -21,7 +24,8 @@
  *     rebinding）与 cookie audience 都取自 Host 头，两侧一致即天然可信，
  *     profile 的 trustedHosts 不再需要随 IP 变化更新。非本转发器地址的
  *     Host/Origin 原样透传，栅栏语义不变；
- *   - URL = connection.authenticatedUrl(`http://<ip>:<port>`)，带进程 token；
+ *   - URL = authenticatedUrl(`http://<ip>:<port>`)，带进程 token（0.3 起经
+ *     webserver/entry-url 现场收集，connection.authenticatedUrl 已移除）；
  *   - format=qr 返回该 URL 的 QR 码 SVG（qrcode-generator，MIT，本地 vendor）；
  *   - action=stop 为兼容旧客户端保留：同宿主模式下无独立服务可停，直接返回。
  *   - action=rotate 全量重置设备钥匙（旧收藏链接即刻作废）并另发一把，
@@ -958,6 +962,34 @@ function createAuthzGate() {
   }
 }
 
+/* ── 0.3 进程 token 取址：0.3 的 connection 服务不再暴露 authenticatedUrl
+   （token 签发内化进 dsh-host-authentication-token 的 BrowserAuth）。官方
+   remote-connection 的同款做法：现场 emit `webserver/entry-url` 收集入口
+   清单——token 提供方会把「带进程 token 的 dsh web 入口」push 进 entries
+   ——摘出 token 再挂到目标地址上。取不到时原样返回 base（手机端落到宿主
+   401 页，重新复制 / 扫码即可）。 ── */
+const processToken = (ctx) => {
+  const entries = []
+  try { ctx.emit(ctx.webServer, 'webserver/entry-url', ctx.webApp.getAdvertisedUrl(), entries) } catch { return null }
+  for (const entry of entries) {
+    try {
+      const token = new URL(entry.url).searchParams.get('token')
+      if (token !== null && token !== '') return token
+    } catch { /* 形状不符的条目跳过 */ }
+  }
+  return null
+}
+/** connection.authenticatedUrl 的 0.3 替身：进程 token 挂到任意本宿主地址。 */
+const authenticatedUrl = (ctx, baseUrl) => {
+  const token = processToken(ctx)
+  if (token === null) return baseUrl
+  try {
+    const target = new URL(baseUrl)
+    target.searchParams.set('token', token)
+    return target.href
+  } catch { return baseUrl }
+}
+
 export function apply(ctx) {
   const targetPort = ctx.webServer.port
   /* 授权接入门禁：撤销 / 到期的访客 IP 在转发器门口 403，活 WS 即断。 */
@@ -976,12 +1008,10 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/web-url',
     handler: (req, res) => {
-      const rejection = ctx.connection.requestRejection(req)
-      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
       res.statusCode = 200
       res.setHeader('content-type', 'application/json; charset=utf-8')
       res.setHeader('cache-control', 'no-store')
-      res.end(JSON.stringify({ url: ctx.connection.authenticatedUrl(ctx.webApp.getAdvertisedUrl()) }))
+      res.end(JSON.stringify({ url: authenticatedUrl(ctx, ctx.webApp.getAdvertisedUrl()) }))
     },
   }), 'titlebar-tools: GET /titlebar-tools/web-url')
 
@@ -989,8 +1019,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/web-server',
     handler: async (req, res) => {
-      const rejection = ctx.connection.requestRejection(req)
-      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       const sendJson = (status, payload) => {
         res.statusCode = status
@@ -1149,7 +1177,7 @@ export function apply(ctx) {
         sendJson(503, { error: net.ip + ':' + String(net.port) + ' 监听失败（端口被占用或网络刚变化），请重试' })
         return
       }
-      const url = ctx.connection.authenticatedUrl(baseUrl) + deepLink
+      const url = authenticatedUrl(ctx, baseUrl) + deepLink
       const keys = readMobileKeys()
       /* 稳定链接的设备选择：device=<id> 指定，缺省 = 最新添加的一台；
        * devices = 设备清单（各自 stableUrl，无裸 key）；空数组 = 尚无钥匙
@@ -1201,6 +1229,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/mobile-entry',
+    auth: 'anonymous', /* 0.3 路由缺省 required——跳板必须免认证（钥匙即凭据） */
     handler: (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; res.end(); return }
       const clientIp = clientIpOf(req) /* 转发器覆写的 XFF 优先 = 真实拨号 IP */
@@ -1244,10 +1273,10 @@ export function apply(ctx) {
       const dummy = 'http://localhost'
       let location = '/?token='
       try {
-        const parsed = new URL(ctx.connection.authenticatedUrl(dummy))
+        const parsed = new URL(authenticatedUrl(ctx, dummy))
         location = parsed.pathname + parsed.search
       } catch {
-        location = ctx.connection.authenticatedUrl(dummy).slice(dummy.length) || location
+        location = authenticatedUrl(ctx, dummy).slice(dummy.length) || location
       }
       res.statusCode = 302
       res.setHeader('location', location)
@@ -1271,6 +1300,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/authz-entry',
+    auth: 'anonymous', /* 敲门通道豁免认证（授权码即敲门砖） */
     handler: (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.statusCode = 405; res.end(); return }
       const clientIp = clientIpOf(req)
@@ -1302,6 +1332,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/authz-poll',
+    auth: 'anonymous', /* 敲门通道豁免认证（轮询只回状态与放行地址） */
     handler: (req, res) => {
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       /* sendJson 是各路由处理器内的局部辅助（作用域不跨界）——这里必须有
@@ -1337,7 +1368,7 @@ export function apply(ctx) {
          取 url 的面由会话 IP 门禁兜住（撤销 / 到期后连人带页一起拦）。 */
       let url = '/'
       try {
-        const parsed = new URL(ctx.connection.authenticatedUrl('http://localhost'))
+        const parsed = new URL(authenticatedUrl(ctx, 'http://localhost'))
         url = parsed.pathname + parsed.search
       } catch { /* 保底 '/'：页面停留在等待态，不会误跳 */ }
       sendJson(200, { status: 'approved', url })
@@ -1355,6 +1386,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/manifest.webmanifest',
+    auth: 'anonymous', /* 0.3 缺省 required——清单抓取发生在安装流程，可能不带会话 cookie */
     handler: (req, res) => {
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
@@ -1382,6 +1414,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/titlebar-tools/icon.svg',
+    auth: 'anonymous', /* PWA 安装图标与清单同权：安装流程可能不带会话 cookie */
     handler: (req, res) => {
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       res.statusCode = 200
@@ -1404,8 +1437,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/snippets',
     handler: (req, res) => {
-      const rejection = ctx.connection.requestRejection(req)
-      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
       const sendJson = (status, payload) => {
         res.statusCode = status
         res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1455,8 +1486,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/prefs',
     handler: (req, res) => {
-      const rejection = ctx.connection.requestRejection(req)
-      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
       const sendJson = (status, payload) => {
         res.statusCode = status
         res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -1509,8 +1538,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/input-hist',
     handler: (req, res) => {
-      const rejection = ctx.connection.requestRejection(req)
-      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return }
       const sendJson = (status, payload) => {
         res.statusCode = status
         res.setHeader('content-type', 'application/json; charset=utf-8')

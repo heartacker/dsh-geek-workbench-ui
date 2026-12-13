@@ -1,3 +1,40 @@
+## [1.29.1] - 2026-12-13
+
+### 修复
+
+- **DSH 0.3.0-rc.1 兼容：sessionStatus 拆为独立子服务**：0.3.0 把会话
+  状态线（running / pendingInteraction / completionUnread）从 uiSession
+  服务本体拆到新包 `@deepseek-ai/dsh-client-ui-session-status`，以 cordis
+  子服务全名 `uiSession.sessionStatus` 提供并经 `ctx.uiSession.sessionStatus`
+  读取——模块 inject 只声明 `uiSession` 时访问被 cordis 守卫拦截
+  （cannot get property "uiSession.sessionStatus" without inject），整个
+  客户端模块加载失败（插件管理页报「本页面的插件未能完成同步」）。
+  修复：client.js 模块 inject 增补 `'uiSession.sessionStatus'`；包级
+  `dsh.client.inject` 显式声明 `@deepseek-ai/dsh-client-ui-session-status`
+  （此前仅经 ui-conversation 传递装载，改为直接依赖）。
+
+- **「全标已读」改走 sessionStatus Remote**：官方
+  `ctx.uiSession.markCompletionRead` 在 0.3.0 已移除（官方改为可见主视图
+  自动确认已读），监控面板「全标已读」按钮随之静默失效。改经
+  `ctx.remote.sessionStatus.mark(id, { type: 'read', throughTurn: 上界 })`
+  （read 语义同旧按钮：清 manualUnread 且 readTurn 推进到 completedTurn；
+  宿主自动把 throughTurn 钳到 completedTurn），模块 inject 增补
+  `'remote'` / `'remote.sessionStatus'`。其余字段面（getSnapshot /
+  subscribe / running / pendingInteraction / completionUnread）在
+  0.3.0-rc.1 的 UiSessionStatus 上全部保留，核对无其它断裂。
+
+- **声明 engines.dsh 兼容范围**：此前包里既无 engines.dsh 也无
+  peerDependencies——按规则「任何版本都放行」，DSH 升级后插件带伤硬跑、
+  在运行时炸掉（cannot get property ... without inject），而不是被安装 /
+  激活检查干净拒载。现声明 `"engines": { "dsh": ">=0.3.0-rc.1 <0.5.0" }`：
+  覆盖 0.3.0-rc.1 起的 0.3 全线与 0.4 正式版（`^` 在 0.x 封顶 0.4.0，
+  跨线需显式比较器；下界照抄运行版本的预发布后缀，`^0.3.0` 会反过来
+  拒绝 rc.1），拒绝 0.2.x 与 0.5.0+。注意：semver 预发布只与同三元组
+  比较器匹配，0.4.0-alpha/rc 仍会被拒——届时先对照升级指南适配，再把
+  下界推进到该版本。未来真正不兼容时插件行会以 incompatible-version
+  明确拒载（携带 runtimeVersion 与未满足的 requirements），提示重新
+  适配而非运行时崩溃。
+
 ## [1.29.0] - 2026-12-13
 
 ### 新增
@@ -1298,3 +1335,60 @@
 
 [1.0.1]: https://github.com/heartacker/dsh-geek-workbench-ui/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/heartacker/dsh-geek-workbench-ui/releases/tag/v1.0.0
+## [1.29.2] - 2026-12-13
+
+### 新增
+
+- **对话大纲把手让位官方 turn rail：叠到它正上方**：0.3 官方客户端自带
+  轮次导航栏（`TurnNavigator`，数据源即插件已接入的 turnOutline 投影），
+  钉在聊天左沟槽、垂直居中（`top: band/2`，max-height 420px，left 12px/
+  宽 28px）——与插件左缘「大纲」把手（`top:50%` 垂直居中）正面相撞。
+  适配：定位时探测官方栏（滚列内 `nav button[data-index]` 的最近
+  `<nav>`，须有实际尺寸且贴滚列左缘，防误配）；在场则把手**叠到官方栏
+  正上方**——底边 = 官方栏顶 − 6px、水平对齐刻度轨（28px 框内放 22px
+  把手 → 左缘 +3px），并撤掉 CSS 垂直居中 transform；官方栏不在场
+  （轮次 <2 / 窄沟槽容器查询隐藏 / display:none）则清内联定位回退原垂直
+  居中——彼时左缘只有把手自己，两形态均无碰撞。官方栏 max-height 顶满
+  的矮窗口（band ≤ ~530px 且 ≥40 轮）顶上只留 32px 放不下把手，钳到聊
+  天列顶（接受贴边，极端场景）。观测覆盖：官方栏出现/消失与标记增删走
+  body childList 突变（既有 route observer），纵向位置随 band（视口高 −
+  输入区高）漂移由滚列 style/class 专属 MutationObserver 兜住（官方栏高
+  度不变也会挪），加侧栏 RO / 窗口 resize 原有通路。不注入官方 nav 内部
+  （虚拟化 transform 容器 + 哈希类名，官方一改就碎）；图钉常驻嵌入态把
+  手照旧隐身、面板让位后官方栏随滚列右移贴在面板右缘，导航不断。
+
+### 修复
+
+- **片段浮层 0.3 锚点漂移（弹到窗口右上角 / 位置随宽度档位乱跳）**：浮层
+  旧锚定 = 右缘对齐「输入卡片」右缘、底边贴卡片上缘。两个断裂：
+  ① 0.3 的 composer 外面套了全宽 `composerStack`（含用量 pills 行），旧链
+  「bar 槽位（`[data-slot="conversation.composer.bar"]`）的 parentElement」
+  取到全宽容器，右缘直接飞到窗口最右（撞上 `innerWidth - 8` 钳制）；
+  ② 卡片宽度本就随聊天宽度档位变——全宽档整卡贴满窗口，就算锚对卡片，
+  浮层也会被送到窗口右缘、离片段按钮十万八千里。重锚定：
+  **横向贴触发按钮**（浮层右缘 = 按钮右缘，向左展开，视口内钳制）——
+  按钮在哪浮层就在哪，与宽度档位彻底解耦；**纵向仍贴输入卡片
+  上缘**（浮在整张输入卡
+  上方，不遮 textarea 本体），卡片经 0.3 新钩子
+  `anchor.closest('[data-composer-card]')`（InputBar 的 cardRef）查找，
+  找不到才回退旧父元素链、再回退按钮锚定。手机端同函数自动受益。
+- **DSH 0.3.0-rc.1 兼容：宿主半认证与取址 API 移植**：0.3 把 webServer
+  路由认证收归服务器管线（`WebRoute.auth` 缺省 `'required'`，未认证请求
+  根本进不了处理器），并整个移除了 `connection.requestRejection`（0.3
+  官方仓 0 命中）、把 `connection.authenticatedUrl` 内化进
+  dsh-host-authentication-token 的 BrowserAuth——宿主半 11 处调用全部
+  失效（连接中心每个路由一进来就 TypeError），这就是「连接中心没办法
+  工作」的根因。移植：
+  ① 8 处 `requestRejection` 路由内守卫删除——0.3 缺省 required 已在管线
+  层拦下未认证请求，守卫变冗余；故意匿名的路由（mobile-entry 跳板 /
+  PWA 清单 / 图标 / authz-* 敲门通道）显式声明 `auth: 'anonymous'`
+  （Connection 的 Host/Origin 栅栏照常生效，转发器 Host 规范化语义
+  不变）；
+  ② 6 处 `authenticatedUrl` 改走官方 remote-connection 同款通路：现场
+  emit `webserver/entry-url` 收集入口清单（token 提供方把带进程 token
+  的 dsh web 入口 push 进来），摘出 token 挂到目标地址——本机入口 /
+  手机临时链接 / 换心 resolve / 跳板 302 相对化 / 授权放行地址全部
+  恢复（index.js 与 serverswitch.js 各自带一份助手，避免互相 import
+  成环）。宿主半 inject（webServer / connection / webApp）在 0.3 全部
+  健在；桌面壳 `dshDesktop.browser.acquire` webview 租约通道 0.3 保留
+  （lib/preload-app.cjs），换心内嵌不受影响。

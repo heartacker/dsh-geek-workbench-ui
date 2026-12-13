@@ -355,6 +355,23 @@
       outlineVarObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
       try { outlineVarObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] }) } catch { /* 忽略 */ }
 
+      /* 官方 0.3 turn rail（TurnNavigator）：聊天滚列左沟槽里的 <nav>，内含
+         带 data-index 的虚拟化轮次标记。找到且可见（有实际尺寸、贴滚列左
+         缘——防误配别处的同名结构）才返回它的实时矩形。 */
+      const findOfficialRail = () => {
+        try {
+          const scrollEl = document.querySelector('[data-conversation-scroll]')
+          if (scrollEl === null) return null
+          const nav = scrollEl.querySelector('nav button[data-index]')?.closest('nav') ?? null
+          if (nav === null) return null
+          const navRect = nav.getBoundingClientRect()
+          if (navRect.width <= 0 || navRect.height <= 0) return null
+          const scrollRect = scrollEl.getBoundingClientRect()
+          if (navRect.left - scrollRect.left > 60 || navRect.right - scrollRect.left > 80) return null
+          return { navRect }
+        } catch { return null }
+      }
+
       const syncOutlinePlace = () => {
         let railLeft = 10
         let panelLeft = 8
@@ -366,12 +383,38 @@
             railLeft = Math.max(6, Math.round(rect.left + 6))
             panelLeft = Math.max(0, Math.round(rect.left) - (outlinePinned ? OUTLINE_DOCK_W : 0))
             panelTop = Math.max(0, Math.round(rect.top))
+            /* —— 官方 0.3 turn rail 适配：官方轮次导航栏也钉在聊天左沟槽、
+               垂直居中，与把手正面相撞。官方栏在场时把手改为「叠在它正上
+               方」：底边 = 官方栏顶 − 6px、水平对齐它的刻度轨（28px 框内
+               放 22px 把手 → 左缘 +3px），并撤掉 CSS 的垂直居中 transform；
+               官方栏 max-height 顶满的矮窗口里它顶上只留 32px，放不下时钳
+               到聊天列顶（接受贴边）。官方栏不在场（轮次 <2 / 窄沟槽容器
+               查询隐藏）则清掉内联定位，回到原垂直居中——彼时左缘只有把
+               手自己，无碰撞。 —— */
+            const official = findOfficialRail()
+            if (official !== null) {
+              const railH = outlineRail.offsetHeight || 56
+              const dockedLeft = Math.round(official.navRect.left) + 3
+              let dockedTop = Math.round(official.navRect.top) - 6 - railH
+              const minTop = Math.round(rect.top) + 4
+              if (dockedTop < minTop) dockedTop = minTop
+              outlineRail.style.left = dockedLeft + 'px'
+              outlineRail.style.top = dockedTop + 'px'
+              outlineRail.style.transform = 'none'
+              outlinePanel.style.left = panelLeft + 'px'
+              outlinePanel.style.top = panelTop + 'px'
+              return
+            }
           }
         }
         outlineRail.style.left = railLeft + 'px'
+        outlineRail.style.top = ''
+        outlineRail.style.transform = ''
         outlinePanel.style.left = panelLeft + 'px'
         outlinePanel.style.top = panelTop + 'px'
       }
+
+      let outlineScrollObserver = null
 
       let outlineResizeObserver = null
       const trackOutlinePlace = () => {
@@ -382,6 +425,19 @@
           outlineResizeObserver = new ResizeObserver(syncOutlinePlace)
           outlineResizeObserver.observe(scrollEl)
         }
+        /* 官方 rail 的纵向位置随 band（视口高 − 输入区高）走，而 band 由
+           ConversationRoot 以自定义属性发布在滚列 style 上——官方栏高度
+           不变也会挪。盯住滚列的 style/class 变更即覆盖。 */
+        try {
+          if (outlineBoundScrollEl !== scrollEl) {
+            outlineScrollObserver?.disconnect()
+            outlineScrollObserver = null
+            if (scrollEl !== null) {
+              outlineScrollObserver = new MutationObserver(syncOutlinePlace)
+              outlineScrollObserver.observe(scrollEl, { attributes: true, attributeFilter: ['style', 'class'] })
+            }
+          }
+        } catch { /* 忽略 */ }
         outlineBoundScrollEl = scrollEl
         const sidebarEl = findSidebarEl()
         if (sidebarEl !== null && observedOutlineSidebar !== sidebarEl) {
@@ -459,6 +515,7 @@
         for (const t of outlineSettleTimers) clearTimeout(t)
         outlineSettleTimers = []
         try { outlineResizeObserver?.disconnect() } catch { /* 忽略 */ }
+        try { outlineScrollObserver?.disconnect() } catch { /* 忽略 */ }
         try { outlineSidebarObserver.disconnect(); outlineVarObserver.disconnect(); outlineRouteObserver.disconnect() } catch { /* 忽略 */ }
         try { stopOutlineProj() } catch { /* 已退订 */ }
         window.removeEventListener('resize', trackOutlinePlace)

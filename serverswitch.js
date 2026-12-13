@@ -13,7 +13,8 @@
  * 规范保证 hash 片段在重定向后保留——所以回程信息只走 hash。
  * 目标实例同样装本插件时，客户端半读到 hash 显示「返回」胶囊。
  *
- * 路由（均经 connection.requestRejection 认证守卫，JSON 均 no-store）：
+ * 路由（0.3 起 webServer 路由缺省 required 认证，未认证请求进不了处理器；
+ * JSON 均 no-store）：
  *   GET  /titlebar-tools/server-switcher               清单（token 打码预览）+ 内置「本机」项
  *   PUT  /titlebar-tools/server-switcher               整表保存（token 省略 = 保留原值，null/'' = 清除）
  *   GET  /titlebar-tools/server-switcher/resolve?id=…  解析最终跳转 URL（带 token）
@@ -22,7 +23,9 @@
  *
  * token 来源（tokenSource.type，仅三种）：
  *   host    本宿主自身进程 token——仅内置「本机」项（id 固定 local），
- *           经 ctx.connection.authenticatedUrl() 解析，不落盘；
+ *           经 authenticatedUrl(ctx, url) 解析（0.3：connection 上的
+ *           authenticatedUrl 已移除，现场 emit webserver/entry-url 摘进程
+ *           token），不落盘；
  *   logfile 读本机实例的 stdout 日志文件（如 dsh web 重定向的日志），
  *           按正则取最后一次匹配（日志追加写，最后一次 = 最新 token），
  *           实例重启换 token 后自动读到新值；
@@ -412,7 +415,7 @@ async function resolveTargetUrl(ctx, id, file = STATE_FILE) {
   if (id === 'local') {
     const local = localEntryOf(ctx)
     /* authenticatedUrl 返回 base + /?token=…（进程 token，不落盘）。 */
-    return { url: ctx.connection.authenticatedUrl(local.url), label: local.label }
+    return { url: authenticatedUrl(ctx, local.url), label: local.label }
   }
   const entry = readServerState(file).servers.find(s => s.id === id)
   if (entry === undefined) return { error: '未知服务器 ' + id, status: 404 }
@@ -436,12 +439,30 @@ async function resolveTargetUrl(ctx, id, file = STATE_FILE) {
   return { url: url.href, label: entry.label }
 }
 
-export function apply(ctx) {
-  const guard = (req, res) => {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection !== undefined) { res.statusCode = rejection; res.end(); return true }
-    return false
+/* ── 0.3 进程 token 取址：与 index.js 同款助手在本文件自带一份（互相
+   import 会成环，本文件惯例也是各作用域自带辅助）。0.3 的 connection
+   服务不再暴露 authenticatedUrl——token 签发内化进
+   dsh-host-authentication-token；官方 remote-connection 的做法是现场
+   emit webserver/entry-url 收集带 token 入口，摘出再挂到目标地址。 ── */
+const authenticatedUrl = (ctx, baseUrl) => {
+  const entries = []
+  try { ctx.emit(ctx.webServer, 'webserver/entry-url', ctx.webApp.getAdvertisedUrl(), entries) } catch { return baseUrl }
+  let token = null
+  for (const entry of entries) {
+    try {
+      const candidate = new URL(entry.url).searchParams.get('token')
+      if (candidate !== null && candidate !== '') { token = candidate; break }
+    } catch { /* 形状不符的条目跳过 */ }
   }
+  if (token === null) return baseUrl
+  try {
+    const target = new URL(baseUrl)
+    target.searchParams.set('token', token)
+    return target.href
+  } catch { return baseUrl }
+}
+
+export function apply(ctx) {
   const sendJson = (res, status, payload) => {
     res.statusCode = status
     res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -454,7 +475,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/server-switcher',
     handler: async (req, res) => {
-      if (guard(req, res)) return
       if (req.method !== 'GET' && req.method !== 'PUT') { res.statusCode = 405; res.end(); return }
       if (req.method === 'GET') {
         sendJson(res, 200, listServerView(ctx))
@@ -489,7 +509,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/server-switcher/resolve',
     handler: async (req, res) => {
-      if (guard(req, res)) return
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
       const id = query.get('id') ?? ''
@@ -508,7 +527,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/server-switcher/preflight',
     handler: async (req, res) => {
-      if (guard(req, res)) return
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       const query = new URL(req.url ?? '/', 'http://localhost').searchParams
       const id = query.get('id') ?? ''
@@ -549,7 +567,6 @@ export function apply(ctx) {
     kind: 'exact',
     path: '/titlebar-tools/server-switcher/export',
     handler: (req, res) => {
-      if (guard(req, res)) return
       if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
       res.statusCode = 200
       res.setHeader('content-type', 'application/json; charset=utf-8')

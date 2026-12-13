@@ -219,9 +219,11 @@ try {
   const disposers = []
   const fakeCtx = {
     webServer: { port: 39999, register: route => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
-    connection: {
-      requestRejection: () => undefined,
-      authenticatedUrl: base => base + '/?token=fakehosttoken12345678901234567890',
+    /* 0.3：connection.requestRejection / connection.authenticatedUrl 均已移除
+       ——进程 token 经 webserver/entry-url 现场收集（token 提供方 push 带
+       token 的入口），这里按官方形状桩掉。 */
+    emit: (target, event, baseUrl, entries) => {
+      if (event === 'webserver/entry-url') entries.push({ label: 'dsh web', url: baseUrl + '/?token=fakehosttoken12345678901234567890', open: true })
     },
     webApp: { getAdvertisedUrl: () => 'http://127.0.0.1:39999' },
     effect: fn => { disposers.push(fn()); return () => {} },

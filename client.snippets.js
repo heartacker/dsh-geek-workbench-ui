@@ -606,10 +606,11 @@
       textIn.addEventListener('keydown', onAddKey)
       pop.append(pickPage, addPage)
       document.body.appendChild(pop)
-      /* 锚定：右缘对齐输入卡片右缘、底边贴输入卡片上缘——浮在整张
-         输入卡上方，不遮输入框本体（触发按钮在工具行里，贴按钮弹会
-         盖住 textarea）；视口内钉住；找不到卡片（理论不会）回退
-         触发按钮锚定。
+      /* 锚定：横向贴触发按钮（浮层右缘 = 按钮右缘，向左展开，视口内
+         钳制）——卡片宽度随聊天宽度档位变（全宽档整卡贴满窗口），贴
+         卡片右缘会把浮层送到窗口最右、离按钮十万八千里；按钮在哪浮层
+         就在哪，与档位彻底解耦。纵向仍贴输入卡片上缘（浮在整张输入卡
+         上方，不遮 textarea 本体）；找不到卡片回退按钮顶。
          place 在每次 renderList 后重跑：先填列表再量高（首版 bug =
          拿空列表 85px 定位，列表填充后向下长高把按钮整个盖住），
          过滤收缩 / 展开时底边始终钉在锚上缘。 */
@@ -617,11 +618,19 @@
       let anchorRight = rect.right
       let anchorBottom = rect.top
       try {
-        const cardSlot = anchor.closest('[data-slot="conversation.composer.bar"]')
-        const card = cardSlot !== null ? (cardSlot.parentElement ?? cardSlot) : null
+        /* 0.3 起真「输入卡片」自带 data-composer-card 钩子（InputBar 的
+           cardRef）——不能再拿 bar 槽位的 parentElement 当卡片：0.3 的
+           composer 外面套了全宽 composerStack（含用量 pills 行），旧链取到
+           全宽容器。钩子只取纵向（卡片顶）；横向恒用按钮，与宽度档位
+           解耦。找不到卡片再回退旧父元素链，最后回退按钮锚定。 */
+        const card = anchor.closest('[data-composer-card]')
+          ?? (() => {
+            const cardSlot = anchor.closest('[data-slot="conversation.composer.bar"]')
+            return cardSlot !== null ? (cardSlot.parentElement ?? cardSlot) : null
+          })()
         if (card !== null) {
           const cr = card.getBoundingClientRect()
-          if (cr.width > 0 && cr.height > 0) { anchorRight = cr.right; anchorBottom = cr.top }
+          if (cr.width > 0 && cr.height > 0) { anchorBottom = cr.top }
         }
       } catch { /* 回退触发按钮锚定 */ }
       const place = () => {
