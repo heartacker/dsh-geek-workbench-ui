@@ -1444,6 +1444,19 @@
         if (remoteSessions.get(origin) !== session || event.isMainFrame === false || event.errorCode === -3) return
         showRemoteError(session, String(event.errorDescription ?? '') + ' (' + String(event.errorCode) + ')')
       })
+      /* webview 偶发把中途帧长时间当末帧呈现：实测整页 ~20% 压灰（内容
+         255→200、标题栏带 249→199），反推 = 「暗色引导底(#151517) + 浅色
+         UI 淡入」的主题过渡帧被冻结，外层胶囊 / OS 标题栏不受影响，一次
+         交互即自愈。did-finish-load 后轻推 embedder 重呈现两次，过渡帧
+         不再有机会挂住。 */
+      const nudgePresent = () => {
+        try {
+          web.style.transform = 'translateZ(0)'
+          requestAnimationFrame(() => {
+            try { if (web.isConnected) web.style.transform = '' } catch { /* 忽略 */ }
+          })
+        } catch { /* 忽略 */ }
+      }
       for (const name of ['render-process-gone', 'destroyed']) {
         web.addEventListener(name, () => {
           if (remoteSessions.get(origin) !== session) return
@@ -1452,6 +1465,11 @@
           toast(L('内嵌视图已断开：', 'The embedded view was closed: ') + lostLabel)
         })
       }
+      web.addEventListener('did-finish-load', () => {
+        if (remoteSessions.get(origin) !== session) return
+        nudgePresent()
+        setTimeout(nudgePresent, 600)
+      })
 
       activateSession(origin)
     }
