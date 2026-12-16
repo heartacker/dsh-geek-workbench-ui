@@ -61,4 +61,38 @@ for (const key of ['init', 'toggle', 'close', 'visibleFeatures']) {
   console.log('ok  注册表联动形状')
 }
 
+/* ── 3. displayRows：显示分区行集（全屏 / 主屏安装 / iOS 指引）── */
+{
+  /* standalone（PWA / 主屏独立窗口）→ 单条状态行，无任何动作行。 */
+  const st = ms.displayRows({ standalone: true, fullscreenSupported: true, fullscreenActive: false, installAvailable: true, iosHint: true })
+  assert.equal(st.length, 1)
+  assert.equal(st[0].kind, 'status')
+
+  /* 常规手机浏览器：全屏进入行。 */
+  assert.deepEqual(
+    ms.displayRows({ standalone: false, fullscreenSupported: true, fullscreenActive: false, installAvailable: false, iosHint: false }).map(r => r.id),
+    ['fullscreen-enter'])
+
+  /* 已全屏 → 退出行。 */
+  assert.deepEqual(
+    ms.displayRows({ standalone: false, fullscreenSupported: true, fullscreenActive: true, installAvailable: false, iosHint: false }).map(r => r.id),
+    ['fullscreen-exit'])
+
+  /* iPhone Safari：无全屏行，iOS 指引兜底。 */
+  assert.deepEqual(
+    ms.displayRows({ standalone: false, fullscreenSupported: false, fullscreenActive: false, installAvailable: false, iosHint: true }).map(r => r.id),
+    ['ios-hint'])
+
+  /* install 可用 → 安装行，优先于 iOS 指引。 */
+  assert.deepEqual(
+    ms.displayRows({ standalone: false, fullscreenSupported: true, fullscreenActive: false, installAvailable: true, iosHint: true }).map(r => r.id),
+    ['fullscreen-enter', 'install'])
+
+  /* 容错：undefined / 畸形输入 → 默认给全屏进入行（探测缺失按宽松）。 */
+  assert.deepEqual(ms.displayRows(undefined).map(r => r.id), ['fullscreen-enter'])
+  assert.deepEqual(ms.displayRows('nope').map(r => r.id), ['fullscreen-enter'])
+  assert.ok(ms.displayRows(undefined).every(r => typeof r.zh === 'string' && typeof r.en === 'string'), '每行都有双语文案')
+  console.log('ok  displayRows')
+}
+
 console.log('mobilesettings: all tests passed')

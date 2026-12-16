@@ -24,26 +24,29 @@
          dsh-client-ui-layout / sidebar-right bundle：无任何 touch 手势，
          不会二次触发；
        - 与系统手势共存：最外 18px 不参与（让给鸿蒙 / 安卓的边缘返回与
-         浏览器历史侧滑），18–88px 内起手算边缘手势（慢拖可用）；触发要求
-         横向位移显著占优（边缘 ≥1.4×、中部 ≥3×纵向分量），纵向滚动带横向
-         漂移不会误触；触发轻震动反馈（无振动能力静默跳过）；
+         浏览器历史侧滑），18–100px 内起手算边缘手势（慢拖可用）；触发要求
+         横向位移显著占优（边缘 ≥1.25×、中部 ≥2.4×纵向分量），纵向滚动带横向
+         漂移不会误触；有栏开着时中部同按边缘档（关栏是高频动作，不应
+         比开栏更费劲）；触发轻震动反馈（无振动能力静默跳过）；
        - 仅 (pointer: coarse) and (max-width: 768px) 生效（与移动端沉浸
          同一判定）；设置中心「移动端边缘滑动」开关逐次触控即时生效。 */
     const init = (ctx, settings) => {
       ctx.effect(() => {
         const mq = window.matchMedia('(pointer: coarse) and (max-width: 768px)')
 
-        /* 起手区间与触发距离：距屏幕左/右缘 18–88px 内起手 = 边缘手势
-           （最外 18px 让给系统返回），横向位移 ≥56px 触发、慢拖可用；
-           中部只认快甩：≥100px、横向 ≥3 倍纵向、≤350ms（长按拖选光标
-           不会误触）。 */
-        const EDGE_ZONE = 88
+        /* 起手区间与触发距离：距屏幕左/右缘 18–100px 内起手 = 边缘手势
+           （最外 18px 让给系统返回），横向位移 ≥40px 触发、慢拖可用；
+           中部只认快甩：≥80px、横向 ≥2.4 倍纵向、≤400ms（长按拖选光标
+           不会误触）；有栏开着时全屏都是关闭目标，中部同按边缘档判定
+           （无快甩门槛）——v1.29.4 灵敏度调优：门槛整体放宽，关栏
+           不再需要快甩。 */
+        const EDGE_ZONE = 100
         const SYSTEM_EDGE = 18
-        const EDGE_DIST = 56
-        const EDGE_RATIO = 1.4
-        const FLICK_DIST = 100
-        const FLICK_RATIO = 3
-        const FLICK_MS = 350
+        const EDGE_DIST = 40
+        const EDGE_RATIO = 1.25
+        const FLICK_DIST = 80
+        const FLICK_RATIO = 2.4
+        const FLICK_MS = 400
 
         /* 任何情形都不参与手势的触点：输入控件（横拖是移动光标 / 选词）、
            原生横向滑杆、官方弹层（菜单 / 对话框 / 列表）、输入区、本插件
@@ -127,7 +130,7 @@
              中部沿用原两档（关栏放宽 / 开栏避让）。 */
           if (target.closest(zone === 'mid' ? (panelOpen ? SKIP_BASE : SKIP_FLICK) : SKIP_EDGE) !== null) return
           if (inHScroll(target)) return
-          track = { id: t.identifier, x0, y0: t.clientY, t0: performance.now(), zone, handled: false }
+          track = { id: t.identifier, x0, y0: t.clientY, t0: performance.now(), zone, panelOpen, handled: false }
         }
 
         const onTouchMove = (e) => {
@@ -140,9 +143,12 @@
           const adx = Math.abs(dx)
           const ady = Math.abs(dy)
           const edge = s.zone !== 'mid'
-          if (adx < (edge ? EDGE_DIST : FLICK_DIST)) return
-          if (adx <= ady * (edge ? EDGE_RATIO : FLICK_RATIO)) return
-          if (!edge && performance.now() - s.t0 > FLICK_MS) return
+          /* 门槛取档：边缘起手或有栏开着（关闭是唯一可能动作，全屏都是
+             关闭目标）→ 边缘档，短距宽容慢拖；双栏皆净的中部 → 快甩档。 */
+          const easy = edge || s.panelOpen === true
+          if (adx < (easy ? EDGE_DIST : FLICK_DIST)) return
+          if (adx <= ady * (easy ? EDGE_RATIO : FLICK_RATIO)) return
+          if (!easy && performance.now() - s.t0 > FLICK_MS) return
           s.handled = true
           const dir = dx > 0 ? 1 : -1
           const svc = rightSvc()
