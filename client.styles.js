@@ -500,21 +500,30 @@
       '}',
       '.dsh-ctb-tabgroup:has(.dsh-ctb-tab[data-current])[data-ws-color]::after {',
       '  left: auto; right: -8px; top: auto; height: 9px; border-radius: 0; opacity: 1;',
-      '  background: var(--dsh-ctb-tab-foot, none) 0 0 / 9px 9px no-repeat;',
       '}',
       '.dsh-ctb-tabgroup:hover:not(:has(.dsh-ctb-tab[data-current])) {',
       '  background: var(--dsw-alias-interactive-bg-hover);',
       '}',
-      /* 当前标签：实心 bg-base + 三边细描边 + 左右 9x9 固定比例外撇脚。 */
+      /* 当前标签：实心 bg-base + 三边细描边 + 投影 + 左右 9x9 外撇脚。
+         脚是纯 CSS 椭圆渐变（填充 = bg-base、描边环 = 边框色，全部绘制期
+         活变量）：此前用 JS 探针把令牌一次性快照进 9x9 SVG——模块应用
+         早于主题令牌注入时拿到继承黑，两脚成了实心黑楔且快照后不再
+         自愈；渐变随主题即时解析，与标签主体天然同色。 */
       '.dsh-ctb-tabgroup:has(.dsh-ctb-tab[data-current]) {',
       '  z-index: 2;',
       '  background: var(--dsw-alias-bg-base);',
-      '  border-color: var(--dsh-ctb-tab-border, var(--dsw-alias-border-l3));',
+      '  border-color: var(--dsw-alias-border-l3);',
+      '  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 6px 18px rgba(0, 0, 0, 0.12);',
       '}',
       '.dsh-ctb-tabgroup:has(.dsh-ctb-tab[data-current])::before,',
       '.dsh-ctb-tabgroup:has(.dsh-ctb-tab[data-current])::after {',
       '  content: ""; position: absolute; bottom: 0; width: 9px; height: 9px; pointer-events: none;',
-      '  background: var(--dsh-ctb-tab-foot, none) 0 0 / 9px 9px no-repeat;',
+      /* 椭圆(8.5x9)圆心在伪元素外上角：填充 = 椭圆外的右下区（贴标签侧），
+         描边环沿椭圆边缘补出标签左右下角的外圆角，与三边描边连续；
+         ::after 经 scaleX(-1) 镜像为右脚。 */
+      '  background:',
+      '    radial-gradient(8.5px 9px at 0 0, transparent 94%, var(--dsw-alias-border-l3) 95.5% 103.5%, transparent 105%),',
+      '    radial-gradient(8.5px 9px at 0 0, transparent 99.5%, var(--dsw-alias-bg-base) 100%);',
       '}',
       '.dsh-ctb-tabgroup:has(.dsh-ctb-tab[data-current])::before { left: -8px; }',
       '.dsh-ctb-tabgroup:has(.dsh-ctb-tab[data-current])::after { right: -8px; transform: scaleX(-1); }',

@@ -1438,36 +1438,6 @@
           tabsViewport.className = 'dsh-ctb-tabvp'
           /* 清理旧版残留的自管 style 块；样式已统一收敛到 client.styles.js。 */
           try { window.__dshCtbEdgeStyle?.remove(); window.__dshCtbEdgeStyle = null } catch { /* 无旧节点 */ }
-          /* 标签外撇脚皮肤：运行时解析 bg-base 生成固定 9x9 SVG 写入 CSS 变量。 */
-          const tabFootSvg = () => {
-            try {
-              const scheme = ctx.theme.getTheme().active.colorScheme
-              const probe = document.createElement('span')
-              probe.style.display = 'none'
-              probe.style.color = 'var(--dsw-alias-bg-base)'
-              document.body.appendChild(probe)
-              const raw = getComputedStyle(probe).color
-              probe.remove()
-              const fill = raw || 'transparent'
-              const stroke = scheme === 'dark' ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)'
-              const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 9 9">' +
-                '<path d="M9 0L9 9L0 9Q8.5 9 8.5 0Z" fill="' + fill + '"/>' +
-                '<path d="M0 8.5Q8.5 8.5 8.5 0" fill="none" stroke="' + stroke + '" stroke-width="1"/>' +
-                '</svg>'
-              return {
-                foot: 'url("data:image/svg+xml;utf8,' + encodeURIComponent(svg) + '")',
-                stroke,
-              }
-            } catch { return { foot: 'none', stroke: 'transparent' } }
-          }
-          const syncTabSkin = () => {
-            try {
-              const { foot, stroke } = tabFootSvg()
-              root.style.setProperty('--dsh-ctb-tab-foot', foot)
-              root.style.setProperty('--dsh-ctb-tab-border', stroke)
-            } catch { /* 忽略 */ }
-          }
-          syncTabSkin()
           const tabsListButton = document.createElement('button')
           tabsListButton.type = 'button'
           tabsListButton.className = 'dsh-ctb-tablist'
@@ -3449,7 +3419,6 @@
           let stopWidthSync
           try { stopWidthSync = window.__dshChatWidth?.subscribe(syncPrefChecks) } catch (_error) { /* chat-width 未挂载 */ }
           const stopThemeSync = ctx.on('theme/change', syncThemeButton)
-          const stopTabSkinSync = ctx.on('theme/change', syncTabSkin)
           syncThemeButton()
           updateWsButton()
           const winTitleTimers = [
@@ -3458,7 +3427,6 @@
           ]
           return () => {
             if (typeof stopThemeSync === 'function') stopThemeSync()
-            if (typeof stopTabSkinSync === 'function') stopTabSkinSync()
             if (typeof stopWidthSync === 'function') stopWidthSync()
             if (typeof stopSettingsSync === 'function') stopSettingsSync()
             layoutObserver.disconnect()
@@ -3481,6 +3449,7 @@
             for (const t of winTitleTimers) clearTimeout(t)
             delete root.dataset.ctbScheme
             delete root.dataset.ctbAlert
+            /* 脚皮肤变量已随 syncTabSkin 废除；旧实例升级残留这里顺手清。 */
             root.style.removeProperty('--dsh-ctb-tab-foot')
             root.style.removeProperty('--dsh-ctb-tab-border')
             delete window.__dshCtbMode
