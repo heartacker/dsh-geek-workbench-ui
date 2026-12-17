@@ -113,6 +113,14 @@ const MANIFEST = {
   assert.match(ok, /failures: 0/)
   assert.match(ok, /\(no failures\)/)
 
+  /* compat 快照（第二参数）：三行判定线进诊断文本 */
+  const withCompat = diag.diagnosticText(diag.summarize(MANIFEST, { syncing: false, failures: [] }), { viewer: false, official: true, liveshare: false })
+  assert.match(withCompat, /compat: viewer=no \/ officialRemoteConnection=yes \/ liveshare=no/)
+  const noCompat = diag.diagnosticText(diag.summarize(MANIFEST, { syncing: false, failures: [] }))
+  assert.doesNotMatch(noCompat, /compat:/, '未传快照不加行')
+  const nullCompat = diag.diagnosticText(diag.summarize(MANIFEST, { syncing: false, failures: [] }), null)
+  assert.doesNotMatch(nullCompat, /compat:/, 'null 快照不加行')
+
   /* undefined 摘要兜底不抛 */
   const bare = diag.diagnosticText(undefined)
   assert.match(bare, /release: unknown/)

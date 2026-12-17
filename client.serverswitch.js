@@ -1898,8 +1898,8 @@
       const field = (forWhat, label, inner) => '<div class="fl" data-for="' + forWhat + '"><label>' + label + '</label>' + inner + '</div>'
       form.innerHTML =
         field('common', L('智能识别', 'Smart paste'), '<textarea name="smart" rows="2" placeholder="'
-          + L('整段粘到这里：分享 URL / 稳定收藏链接（…/mobile-entry?key=…）或包含 IP / 端口 / key 的任意文字——自动拆填下方各项',
-            'Paste a whole blob here: a share URL, stable link, or any text containing host / port / key — fields below fill automatically')
+          + L('整段粘到这里：分享 URL / 稳定收藏链接（…/mobile-entry?key=…）/ 官方「远程连接」登录链接（…?token=…），或包含 IP / 端口 / key 的任意文字——自动拆填下方各项',
+            'Paste a whole blob here: a share URL, stable link, the official Remote connection login link (?token=…), or any text containing host / port / key — fields below fill automatically')
           + '"></textarea>')
         + field('common', L('名称', 'Name'), '<input name="label" type="text" maxlength="60" placeholder="' + L('如：办公室服务器', 'e.g. Office server') + '" />')
         + field('common', L('地址', 'Address'), '<input name="url" type="text" placeholder="192.168.1.10:3080" />')

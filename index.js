@@ -990,6 +990,20 @@ const authenticatedUrl = (ctx, baseUrl) => {
   } catch { return baseUrl }
 }
 
+/* 通告地址信息：与官方「远程连接」二维码的前置检查同源——回环地址
+   （127.0.0.1 / localhost / ::1 / *.localhost）其它设备到不了，官方二维
+   码卡会自己隐藏；此时本插件的转发通道是唯一手机通路。随 web-server
+   响应下发 advertised 字段，客户端据此执行「官方能力优先」让位策略
+   （旧宿主半无此字段 = 客户端判 hostAware=false，自动回到 full 全套）。 */
+const advertisedInfo = (ctx) => {
+  try {
+    const url = new URL(ctx.webApp.getAdvertisedUrl())
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '::' || host.endsWith('.localhost')
+    return { url: url.origin, loopback }
+  } catch { return null }
+}
+
 export function apply(ctx) {
   const targetPort = ctx.webServer.port
   /* 授权接入门禁：撤销 / 到期的访客 IP 在转发器门口 403，活 WS 即断。 */
@@ -1219,6 +1233,7 @@ export function apply(ctx) {
       sendJson(200, {
         network, label: net.label, ip: net.ip, port: net.port, ifname: net.ifname, url, stableUrl,
         secure: keyEncryptionAvailable(), /* 钥匙落盘形态：true = 系统级加密（safeStorage），false = 明文 + 0o600 */
+        advertised: advertisedInfo(ctx), /* 官方「远程连接」让位判定数据（url + loopback） */
         devices: keys.map((entry) => devicePublic(entry, baseUrl, deepLink)),
       })
     },

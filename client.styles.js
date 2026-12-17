@@ -188,6 +188,15 @@
       /* ---- 手机访问分区（连接中心上半区专用，纯内嵌形态）---- */
       '.dsh-ctb-share { padding: 0 12px 10px; font-family: var(--dsw-font-family); -webkit-app-region: no-drag; }',
       /* 顶行：模式 pills 居中（网络 pills 已上移到面板标题行）。 */
+      /* 官方状态行（official-first）：官方「远程连接」在场时的整合提示，
+         trim 态附「仍要临时链接」展开钮；display:flex / .qcard 的布局会
+         盖掉 [hidden]，显式压回来。 */
+      '.dsh-ctb-share .ofcl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; padding: 6px 10px; border-radius: 8px; border: 1px dashed color-mix(in srgb, var(--dsw-alias-label-tertiary) 45%, transparent); background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 55%, transparent); font-size: 12px; color: var(--dsw-alias-label-primary); }',
+      '.dsh-ctb-share .ofcl[hidden] { display: none }',
+      '.dsh-ctb-share .qcard[hidden] { display: none }',
+      '.dsh-ctb-share .ofcl .otxt { flex: 1 1 auto; min-width: 0; }',
+      '.dsh-ctb-share .ofcl .oforce { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary); cursor: pointer; flex: 0 0 auto; }',
+      '.dsh-ctb-share .ofcl .oforce:hover { background: var(--dsw-alias-interactive-bg-hover) }',
       '.dsh-ctb-share .modes { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 10px; }',
       /* 网络 pills（面板标题行内，居中）：icon 按网卡类型 Wi-Fi 📶 / 有线 🔗 / 其他 🌐。 */
       '.dsh-ctb-connect .nets { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; min-width: 0; }',
@@ -912,6 +921,14 @@
       '  position: absolute; top: -3px; right: -4px;',
       '  min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px;',
       '  background: var(--dsw-alias-state-warn-primary, #f59e0b); color: #fff;',
+      '  font-size: 9px; line-height: 13px; text-align: center; font-weight: 600;',
+      '}',
+      '/* LiveShare 分享数角标：紫调，挂左缘避开授权接入的右缘橙标；空值不渲染。 */',
+      '.dsh-ctb-bar button.dsh-ctb-connectbtn[data-ls]:not([data-ls=""])::after {',
+      '  content: attr(data-ls);',
+      '  position: absolute; top: -3px; left: -4px;',
+      '  min-width: 13px; height: 13px; padding: 0 3px; border-radius: 7px;',
+      '  background: #8b5cf6; color: #fff;',
       '  font-size: 9px; line-height: 13px; text-align: center; font-weight: 600;',
       '}',
       '.dsh-ss-pill {',

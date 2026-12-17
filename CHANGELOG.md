@@ -1,3 +1,22 @@
+## [1.31.0] - 2026-12-17
+
+### 新功能
+
+- **LiveShare 分享徽章（主人页）**：官方 `liveshareShares` Remote 挂载后，连接中心 🌐 按钮左缘显示紫调数字角标（分享总数；20 秒低频轮询 + 打开面板即刷，失败静默保留上次值）；连接中心官方状态行同步补「N 个分享进行中」（含过期计数）。未启用 LiveShare = 每 20 秒一次空检查，零噪音零报错。
+- **命令面板「分享当前会话（LiveShare）」**：liveshare 激活且非观看页时出现。官方 liveshare client 的 share-navigation 是模块内部态、无公开 opener 服务，这里按官方八语 `header.action` 文案（须带图标，排除文本按钮）定位会话头分享按钮并点击——best-effort，找不到回退 toast 引导官方入口；上游若暴露 opener 服务，`openLiveshareShareDialog` 即替换点。
+- **诊断页 compat 快照**：客户端模块诊断的摘要行新增 `官方远程连接 ✓/— · LiveShare ✓/—`（观看页加 👁）；「复制诊断」文本新增 `compat: viewer=… / officialRemoteConnection=… / liveshare=…` 一行（读 `client.compat.init` 写入的 `window.__dshCtbCompat`）。
+
+## [1.30.0] - 2026-12-17
+
+### 新功能
+
+- **连接中心官方能力整合（official-first）**：新增 `client.compat.js` 能力探测层——运行时判定官方「远程连接」模块在场（读 `ctx.modules` manifest，与诊断页同源）、LiveShare 激活态与观看页（官方 carrier 注入的 `__DSH_LIVESHARE_VIEWER__`，与官方 client 同一判据）。官方远程连接在场且通告地址可达（宿主半 web-server 响应新增 `advertised` 字段：`{ url, loopback }`）时，连接中心顶部出现官方状态行；设置新开关**「官方能力优先」**开启（默认）时临时 token 二维码卡收起让位，附「仍要临时链接」本会话展开钮；内网转发、稳定收藏设备钥匙与授权接入保留。官方缺席 / 地址回环 / 旧宿主半 / 关闭开关时自动回到全套。
+- **换心智能粘贴识别官方链接**：粘贴官方「远程连接」登录链接（…?token=…）自动拆填，与自有分享 URL 同一通路（token 提取正则不变）。
+
+### 修复
+
+- **观看页（LiveShare viewer）守卫**：观看页上 🌐 连接中心整颗隐藏、「在手机打开 📱」右键项与连接中心菜单 / 命令面板入口收起、授权接入轮询不再空转、输出截断自动继续不装载（避免以观看者身份向主人的会话代发「继续」）。
+
 ## [1.29.7] - 2026-12-17
 
 ### 修复

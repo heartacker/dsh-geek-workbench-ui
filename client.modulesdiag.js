@@ -74,7 +74,7 @@
     }
 
     /** 摘要 → 可粘贴的诊断文本（发给开发者 / issue 的最小事实集，键名用英文便于检索）。 */
-    const diagnosticText = (summary) => {
+    const diagnosticText = (summary, compatSnapshot) => {
       const s = summary ?? summarize(undefined, undefined)
       const lines = [
         'DSH client module diagnostics',
@@ -84,6 +84,14 @@
       if (s.syncing === true) lines.push('state: syncing')
       for (const f of s.failures) lines.push('- ' + f.id + ': ' + f.message)
       if (s.failures.length === 0) lines.push('- (no failures)')
+      /* 官方能力探测快照（client.compat.init 写入的 window.__dshCtbCompat）：
+         三条判定线一眼可见，排查「官方在场与否」类反馈直接复制即可。 */
+      const c = compatSnapshot !== null && typeof compatSnapshot === 'object' ? compatSnapshot : undefined
+      if (c !== undefined) {
+        lines.push('compat: viewer=' + (c.viewer === true ? 'yes' : 'no')
+          + ' / officialRemoteConnection=' + (c.official === true ? 'yes' : 'no')
+          + ' / liveshare=' + (c.liveshare === true ? 'yes' : 'no'))
+      }
       return lines.join('\n')
     }
 
@@ -185,6 +193,13 @@
       if (s.release !== undefined) {
         sum.appendChild(el('span', 'rev', s.release + (s.rev !== undefined ? ' · ' + s.rev : '')))
       }
+      /* compat 快照行：官方能力探测三态（观看页 / 官方远程连接 / LiveShare）。 */
+      const compatSnap = typeof window === 'object' && window !== null ? window.__dshCtbCompat : undefined
+      if (compatSnap !== null && typeof compatSnap === 'object') {
+        const parts = ['官方远程连接 ' + (compatSnap.official === true ? '✓' : '—'), 'LiveShare ' + (compatSnap.liveshare === true ? '✓' : '—')]
+        if (compatSnap.viewer === true) parts.push('👁 观看页')
+        sum.appendChild(el('span', 'rev', parts.join(' · ')))
+      }
       /* 失败列表 */
       const list = panel.querySelector('.dfail')
       list.replaceChildren()
@@ -233,7 +248,7 @@
       panel.querySelector('.copyd').addEventListener('click', async () => {
         refresh()
         render()
-        if (await copyText(diagnosticText(summary))) toast(L('诊断已复制', 'Diagnostics copied'))
+        if (await copyText(diagnosticText(summary, typeof window === 'object' && window !== null ? window.__dshCtbCompat : undefined))) toast(L('诊断已复制', 'Diagnostics copied'))
         else toast(L('复制失败', 'Copy failed'))
       })
       panel.querySelector('.retry').addEventListener('click', async () => {

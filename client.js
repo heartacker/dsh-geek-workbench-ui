@@ -54,6 +54,10 @@
         /* 功能开关跨端同步：启动即拉一次宿主意见（逐键 LWW 合并；失败
            静默——本地仍是事实源，详见 client.settings.js 尾部同步块）。 */
         void settings.resync?.()
+        /* 官方能力探测（连接中心整合层）：观看页 / 官方「远程连接」 /
+           LiveShare——判定走运行时能力，不比版本号（详见 client.compat.js）。 */
+        const compat = await require.async('./client.compat.js')
+        compat.init(ctx)
         const { CSS } = await require.async('./client.styles.js')
         /* 全端样式注入：手机端同样依赖这批类名（诊断模态 / toast 等）。
            不能住进桌面控件条的 effect——手机上它提前返回，CSS 缺失的
@@ -109,7 +113,9 @@
            通路（sessionStatus 翻转 + store 判定 + using 发送）：翻转重试
            零 RPC（只等控制流帧，绝不重开巨会话），using 挂看门狗，
            失败留痕 bgLog。 */
-        autoContinue.init(ctx, settings)
+        /* 观看页（LiveShare viewer）不装载：自动续传会以观看者身份把
+           「继续」发进主人的会话——保持显式选择权。 */
+        if (!compat.isViewer()) autoContinue.init(ctx, settings)
         chatFold.init(ctx, settings, transcript)
         /* 服务器切换（换心不换皮）：入驻连接中心下半分区（面板 + 远程侧「返回」胶囊）。
            按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内；
@@ -718,7 +724,7 @@
                 if (ctx.sidebarRight.mounted.getSnapshot() === undefined) return
                 ctx.sidebarRight.toggleExpanded()
               } },
-              { text: '连接中心（手机访问 / 换心不换皮）', run: () => { openConnect() } },
+              ...(compat.isViewer() ? [] : [{ text: '连接中心（手机访问 / 换心不换皮）', run: () => { openConnect() } }]),
               { text: '浏览器打开 Web 版', run: async () => {
                 /* host 半路由：经 dsh-app 代理转发（自动带会话 cookie）取回
                  * 带进程 token 的登录 URL，交给系统默认浏览器。 */
@@ -815,6 +821,13 @@
           connectButton.className = 'dsh-ctb-connectbtn'
           connectButton.innerHTML = GLOBE_SVG
           connectButton.title = '连接中心（手机访问 / 切换服务器）'
+          if (compat.isViewer()) {
+            /* 观看页（LiveShare viewer）：🌐 是宿主本地能力，整颗让位。
+               hidden 之外再压 display——控件条按钮类自带 display 规则会
+               盖掉 UA 的 [hidden]。 */
+            connectButton.hidden = true
+            connectButton.style.display = 'none'
+          }
 
           const connectPanel = document.createElement('div')
           connectPanel.className = 'dsh-ctb-connect'
@@ -838,6 +851,7 @@
           const sharePanel = document.createElement('div')
           sharePanel.className = 'dsh-ctb-share'
           sharePanel.innerHTML = [
+            '<div class="ofcl" hidden></div>',
             '<div class="modes"></div>',
             '<div class="title"></div>',
             '<div class="cards">',
@@ -867,6 +881,8 @@
             '</div>',
           ].join('')
           const shareNets = connectPanel.querySelector('.chead .nets')
+          const shareOfcl = sharePanel.querySelector('.ofcl')
+          const shareQcard = sharePanel.querySelector('.qcard')
           const shareTitle = sharePanel.querySelector('.title')
           const shareStatus = sharePanel.querySelector('.status')
           const shareQr = sharePanel.querySelector('.qr img')
@@ -916,6 +932,7 @@
              即拿即用的临时分享是高频场景，要跨重启收藏再点稳定收藏。 */
           let shareMode = 'temp'
           let shareData = null
+          let shareForceTemp = false /* trim 态「仍要临时链接」的本会话记忆 */
           let shareNetwork = ''
           let shareDeviceId = ''
           let shareOpenSession = ''
@@ -1223,17 +1240,80 @@
             else renderAuthz()
           }
           /* 面板展开时 2.5 秒细轮询（倒计时 / 新敲门即时呈现）；收起时
-             8 秒低频轮询只管 🌐 角标与敲门 toast。页面不可见时都不打扰。 */
-          window.setInterval(() => {
-            if (authzOpen && document.visibilityState === 'visible') void authzPoll()
-          }, 2500)
-          window.setInterval(() => {
-            if (!authzOpen && document.visibilityState === 'visible') void authzPoll()
-          }, 8000)
-          void authzPoll()
+             8 秒低频轮询只管 🌐 角标与敲门 toast。页面不可见时都不打扰。
+             观看页（LiveShare viewer）不轮询——/titlebar-tools/* 经中继
+             不可达，纯噪音。 */
+          if (!compat.isViewer()) {
+            window.setInterval(() => {
+              if (authzOpen && document.visibilityState === 'visible') void authzPoll()
+            }, 2500)
+            window.setInterval(() => {
+              if (!authzOpen && document.visibilityState === 'visible') void authzPoll()
+            }, 8000)
+            void authzPoll()
+          }
+          /* ── LiveShare 分享徽章（主人页）──
+             官方 client 挂载 liveshareShares Remote 后命名空间才出现：轮询
+             内部逐次探测，未启用 = 每 20s 一次空检查，零噪音零报错。
+             list() 成功才更新角标与摘要；失败静默保留上次值。 */
+          let lsSummary = null /* summarizeShares 结果；null = 尚未知 */
+          const lsCountText = () => (lsSummary === null || lsSummary.total === 0 ? ''
+            : ' · ' + String(lsSummary.total) + ' 个分享进行中'
+              + (lsSummary.expired > 0 ? '（' + String(lsSummary.expired) + ' 个已过期）' : ''))
+          const lsPoll = async () => {
+            try {
+              const shares = ctx.remote?.liveshareShares
+              if (shares === undefined || shares === null || typeof shares.list !== 'function') return
+              const result = await shares.list()
+              if (result !== null && typeof result === 'object' && result.ok === true) {
+                lsSummary = compat.summarizeShares(result.value?.shares, Date.now())
+                if (lsSummary.total > 0) connectButton.dataset.ls = String(lsSummary.total)
+                else connectButton.removeAttribute('data-ls')
+              }
+            } catch { /* 静默：保留上次值 */ }
+          }
+          if (!compat.isViewer()) {
+            window.setInterval(() => { if (document.visibilityState === 'visible') void lsPoll() }, 20000)
+            void lsPoll()
+          }
+          /* 官方状态行：官方「远程连接」在场时显示整合态（trim 时给「仍要
+             临时链接」展开钮）；官方缺席 → 整行隐藏，面板与旧版完全一致。 */
+          const renderOfficialLine = (adv, trimTemp) => {
+            if (compat.official() !== true) { shareOfcl.hidden = true; shareOfcl.replaceChildren(); return }
+            shareOfcl.hidden = false
+            shareOfcl.replaceChildren()
+            const txt = document.createElement('span')
+            txt.className = 'otxt'
+            txt.textContent = adv !== null && adv.loopback === true
+              ? '🌐 官方「远程连接」在场，但通告地址是回环（官方二维码不可达）——手机访问请用本区转发'
+              : '🌐 官方「远程连接」已就绪 · 基础扫码 / 配对入口：设置 → 远程连接'
+            txt.textContent += lsCountText() /* LiveShare 激活时补「N 个分享进行中」 */
+            shareOfcl.appendChild(txt)
+            if (trimTemp === true) {
+              const force = document.createElement('button')
+              force.type = 'button'
+              force.className = 'oforce'
+              force.textContent = '仍要临时链接'
+              force.title = '本次会话展开本插件的临时 token 二维码（官方入口不受影响）'
+              force.addEventListener('click', () => { shareForceTemp = true; renderShare() })
+              shareOfcl.appendChild(force)
+            }
+          }
           const renderShare = () => {
             if (shareData === null) return
             const wantStable = shareMode === 'stable'
+            /* 官方能力让位（official-first）：官方「远程连接」在场且通告
+               地址可达时，临时 token 二维码收起（官方一次性码 / 配对批准
+               覆盖该场景），稳定收藏与授权接入保留。 */
+            const adv = shareData.advertised !== null && typeof shareData.advertised === 'object' ? shareData.advertised : null
+            const trimTemp = compat.sharePolicy({
+              viewer: compat.isViewer(),
+              official: compat.official(),
+              loopback: adv !== null && adv.loopback === true,
+              officialFirst: settings.isEnabled('official-first'),
+              hostAware: adv !== null,
+            }) === 'trim' && shareMode === 'temp' && shareForceTemp === false
+            renderOfficialLine(adv, trimTemp)
             /* 旧宿主半（未更新重启）没有 devices 字段：沿用单钥匙行为。 */
             const legacy = !Array.isArray(shareData.devices)
             const devices = legacy ? [] : shareData.devices
@@ -1258,8 +1338,10 @@
               /* token 是进程级的：软件重启即换新，旧链接 / 旧码失效。 */
               shareStatus.textContent = '手机扫码直连本机宿主 · 认证一次 30 天免登录（软件重启后 token 换新，届时重新扫码 / 复制）'
             }
+            if (trimTemp) shareStatus.textContent = '临时登录已让位给官方「远程连接」（设置 → 远程连接：一次性二维码 / 配对批准）——「⭐ 稳定收藏」与授权接入照常'
             if (shareOpenSession !== '' && (stable || !wantStable)) shareStatus.textContent += ' · 链接含「在手机打开」深链'
-            const actionable = stable || !wantStable
+            const actionable = (stable || !wantStable) && !trimTemp
+            shareQcard.hidden = trimTemp /* trim：整张二维码卡收起，官方入口顶上 */
             /* 展示时去掉 http:// 前缀（全是 http；复制出去的仍是完整 URL）：
                控制在两行以内，配合 .url 的两行定高，切网络 / 切模式不晃动。 */
             shareUrl.textContent = actionable ? maskShareUrl(link).replace(/^http:\/\//i, '') : ''
@@ -1268,7 +1350,7 @@
               qrParams.mode = 'stable'
               if (!legacy) qrParams.device = device.id
             }
-            if (stable || !wantStable) shareQr.src = shareQuery(qrParams)
+            if (actionable) shareQr.src = shareQuery(qrParams)
             else shareQr.removeAttribute('src')
             shareOpen.disabled = !actionable
             shareCopy.disabled = !actionable
@@ -1395,10 +1477,13 @@
           /* 开合：连接中心一开两个分区各自就绪——手机访问拉网络清单，
              服务器分区（桌面壳且功能开）由模块 activate 刷新清单与预检；
              再点按钮或点壳层 ✕ / Esc / 点外部即整体关闭。 */
-          const connectServerReady = () => serverSwitch.supported() && settings.isEnabled('switch')
+          const connectServerReady = () => !compat.isViewer() && serverSwitch.supported() && settings.isEnabled('switch')
           const openConnect = (openSession = '') => {
+            if (compat.isViewer()) return /* 观看页：连接中心是宿主本地能力 */
             closeMenu(); closeMonitor(); closeSettings(); closeTabMenu(); closeChildMenu(); closeWsMenu(); closeTabCtxMenu()
             shareOpenSession = typeof openSession === 'string' && openSession !== '' ? openSession : ''
+            shareForceTemp = false /* 每次打开回到「官方优先」默认态 */
+            void lsPoll() /* 打开即刷新分享徽章（未启用 = 空检查） */
             connectPanel.querySelector('.cserver').hidden = !connectServerReady()
             connectPanel.hidden = false
             void showShare()
@@ -1409,6 +1494,21 @@
             shareOpenSession = ''
             connectPanel.hidden = true
             serverSwitch.close()
+          }
+          /* ── 官方分享面板直连（best-effort）──
+             官方 liveshare client 的 share-navigation 是模块内部态，无公开
+             opener 服务；按官方八语 header.action 文案定位会话头分享按钮
+             （须带图标，排除文本按钮）并点击；找不到 → toast 引导官方入口。
+             上游若暴露 opener 服务，这里是替换点。 */
+          const openLiveshareShareDialog = () => {
+            const buttons = Array.from(document.querySelectorAll('button[aria-label]'))
+            const target = buttons.find((b) => {
+              const label = b.getAttribute('aria-label')
+              return label !== null && compat.LS_SHARE_LABELS.includes(label) && b.querySelector('svg') !== null
+            })
+            if (target !== undefined) { target.click(); return true }
+            showToast('未找到官方分享按钮——请点会话头「分享」图标打开 LiveShare 分享面板')
+            return false
           }
           connectButton.addEventListener('click', () => { closeMenu(); if (connectPanel.hidden) openConnect(); else closeConnect() })
           connectPanel.querySelector('.x').addEventListener('click', closeConnect)
@@ -1850,7 +1950,7 @@
             }
             addAction(pinnedSet.has(id) ? '取消固定标签' : '固定到最前 📌', () => togglePinTab(id))
             addAction('重命名会话（或双击）', () => beginTabRename(tab, id))
-            addAction('在手机打开 📱', () => { openConnect(id) })
+            if (!compat.isViewer()) addAction('在手机打开 📱', () => { openConnect(id) })
             addAction('存档会话', () => { void archiveTabSession(id, false) })
             let tabRunning = false
             try {
@@ -2771,8 +2871,9 @@
               { title: '切换右侧栏', hint: 'Ctrl+Alt+B', run: () => {
                 if (ctx.sidebarRight.mounted.getSnapshot() !== undefined) ctx.sidebarRight.toggleExpanded()
               } },
-              { title: '连接中心：手机访问二维码', hint: '网络', run: () => { openConnect() } },
-              ...(serverSwitch.supported() ? [{ title: '连接中心：切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { openConnect() } }] : []),
+              ...(compat.isViewer() ? [] : [{ title: '连接中心：手机访问二维码', hint: '网络', run: () => { openConnect() } }]),
+              ...(!compat.isViewer() && serverSwitch.supported() ? [{ title: '连接中心：切换服务器（换心不换皮）', hint: '网络', feat: 'switch', run: () => { openConnect() } }] : []),
+              ...(compat.liveshare() && !compat.isViewer() ? [{ title: '分享当前会话（LiveShare）', hint: '分享', run: () => { openLiveshareShareDialog() } }] : []),
               { title: '切换提示音模式（当前：' + soundLabel() + '）', hint: '通知', feat: 'notify', run: () => cycleSoundMode() },
               { title: '标签工作区色标（当前：' + (wsColorOn() ? '开' : '关') + '）', hint: '外观', run: () => toggleWsColor() },
               { title: '聊天宽度：默认', hint: '宽度', feat: 'chatwidth', run: () => { window.__dshChatWidth?.setMode('default'); syncPrefChecks() } },
