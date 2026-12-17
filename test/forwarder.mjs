@@ -404,7 +404,7 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
   assert.deepEqual(sanitizePrefs({}), {}, '空对象 = 空意见集（合法）')
 
   const kept = sanitizePrefs({
-    'auto-continue': { off: true, ts: 1700000000000 },
+    'notify': { off: true, ts: 1700000000000 },
     'snippets': { off: false, ts: 1.9 },
     'bad-off': { off: 'yes', ts: 1 },          // off 非布尔 → 丢弃
     '': { off: true, ts: 1 },                  // 空 id → 丢弃
@@ -412,7 +412,7 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
     'bad-ts': { off: true, ts: 'abc' },        // ts 非法 → 兜底 0
   })
   assert.deepEqual(kept, {
-    'auto-continue': { off: true, ts: 1700000000000 },
+    'notify': { off: true, ts: 1700000000000 },
     snippets: { off: false, ts: 1 },
     'bad-ts': { off: true, ts: 0 },
   }, '畸形键丢弃、非法 ts 兜底 0、小数 ts 取整')

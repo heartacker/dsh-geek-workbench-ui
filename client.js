@@ -74,7 +74,6 @@
         const quickSwitch = await require.async('./client.quickswitch.js')
         const mobileShell = await require.async('./client.mobile.js')
         const gestures = await require.async('./client.gestures.js')
-        const autoContinue = await require.async('./client.autocontinue.js')
         const chatFold = await require.async('./client.chatfold.js')
         const transcript = await require.async('./client.transcript.js')
         const serverSwitch = await require.async('./client.serverswitch.js')
@@ -107,15 +106,6 @@
            一键收起 / 展开下方的工作区树 + 会话列表（官方 data 钩子挂点，
            状态记忆）。纯 DOM 观察 + 设置开关即时启停，全端生效。 */
         wsFold.init(ctx, settings)
-        /* 输出截断自动继续（auto-continue）：监控官方 max-tokens 通知行，
-           空闲且最近无敲键时延迟自动发送「继续」（官方 forge 同款 send
-           通路；滞留焦点不算打字，被拦通知保持待决、停手即续）。后台
-           通路（sessionStatus 翻转 + store 判定 + using 发送）：翻转重试
-           零 RPC（只等控制流帧，绝不重开巨会话），using 挂看门狗，
-           失败留痕 bgLog。 */
-        /* 观看页（LiveShare viewer）不装载：自动续传会以观看者身份把
-           「继续」发进主人的会话——保持显式选择权。 */
-        if (!compat.isViewer()) autoContinue.init(ctx, settings)
         chatFold.init(ctx, settings, transcript)
         /* 服务器切换（换心不换皮）：入驻连接中心下半分区（面板 + 远程侧「返回」胶囊）。
            按钮元素由模块创建（stripControls 引用），面板/胶囊/捕获 dsh-back 均在模块内；

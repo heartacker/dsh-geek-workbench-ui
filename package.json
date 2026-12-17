@@ -1,6 +1,6 @@
 {
   "name": "dsh-geek-workbench-ui",
-  "version": "1.31.0",
+  "version": "1.32.0",
   "description": "DSH 极客 UI 工作台：标题栏、会话 Tab、聊天宽度、服务器切换、侧栏细节",
   "type": "module",
   "license": "MIT",
@@ -44,7 +44,6 @@
     "./client.mobilesettings": "./client.mobilesettings.js",
     "./client.gestures": "./client.gestures.js",
     "./client.modulesdiag": "./client.modulesdiag.js",
-    "./client.autocontinue": "./client.autocontinue.js",
     "./client.pinyin": "./client.pinyin.js",
     "./client.prefs": "./client.prefs.js",
     "./client.tabs": "./client.tabs.js",
@@ -73,7 +72,6 @@
     "client.mobilesettings.js",
     "client.gestures.js",
     "client.modulesdiag.js",
-    "client.autocontinue.js",
     "client.pinyin.js",
     "client.prefs.js",
     "client.tabs.js",
@@ -90,7 +88,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.compat.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.mobilesettings.js && node --check client.gestures.js && node --check client.modulesdiag.js && node --check client.autocontinue.js && node --check client.pinyin.js && node --check client.prefs.js && node --check client.tabs.js && node --check client.outline.js && node --check client.history.js && node --check client.wsfold.js && node --check qrcode-vendor.cjs",
+    "check": "node --check index.js && node --check serverswitch.js && node --check client.js && node --check client.compat.js && node --check client.styles.js && node --check client.settings.js && node --check client.chatwidth.js && node --check client.quickswitch.js && node --check client.transcript.js && node --check client.chatfold.js && node --check client.serverswitch.js && node --check client.snippets.js && node --check client.mobile.js && node --check client.mobilesettings.js && node --check client.gestures.js && node --check client.modulesdiag.js && node --check client.pinyin.js && node --check client.prefs.js && node --check client.tabs.js && node --check client.outline.js && node --check client.history.js && node --check client.wsfold.js && node --check qrcode-vendor.cjs",
     "test:forwarder": "node test/forwarder.mjs",
     "test:settings": "node test/settings.mjs",
     "test:serverswitch": "node test/serverswitch.mjs",
@@ -100,8 +98,7 @@
     "test:modulesdiag": "node test/modulesdiag.mjs",
     "test:mobilesettings": "node test/mobilesettings.mjs",
     "test:snippet-sync": "node test/snippet-sync.mjs",
-    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets && npm run test:prefs && npm run test:tabs && npm run test:modulesdiag && npm run test:mobilesettings && npm run test:snippet-sync && npm run test:autocontinue-projection && npm run test:compat",
-    "test:autocontinue-projection": "node --test test/autocontinue-projection.mjs",
+    "test": "npm run check && npm run test:forwarder && npm run test:settings && npm run test:serverswitch && npm run test:snippets && npm run test:prefs && npm run test:tabs && npm run test:modulesdiag && npm run test:mobilesettings && npm run test:snippet-sync && npm run test:compat",
     "test:compat": "node test/compat.mjs"
   },
   "engines": {

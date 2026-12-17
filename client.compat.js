@@ -6,7 +6,7 @@
        1. 观看页（LiveShare viewer）：官方中继把 carrier 脚本插在壳入口
           之前，注入页面全局 __DSH_LIVESHARE_VIEWER__（{ basePath, shareId,
           sessionId }）——官方 client 也用它分流主/客两半。观看页上连接
-          中心、自动续传、「在手机打开」等宿主本地能力一律让位。
+          中心、「在手机打开」等宿主本地能力一律让位。
        2. 官方「远程连接」（@deepseek-ai/dsh-client-remote-connection）：
           从 ctx.modules.manifest 的 modules/plugins 两列清单里找包 id
           （与诊断页同源）。在场时连接中心显示官方状态行；通告地址可达

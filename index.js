@@ -160,43 +160,6 @@ export const sanitizeInputHist = (value) => {
   return out
 }
 
-/* ==================== ctbTurnEnd 会话投影（自动继续的后台信号源）====================
-   宿主侧折叠 turn/start|turn/end 事件，输出「最后一轮是否停在输出 token 截断」
-   的 4 字段极小状态，经 session-projection seam 自动下发到**所有挂载会话**
-   （后台 / 标签钉住的会话也包含）——客户端据此对后台会话补发「继续」，不再
-   依赖对话 DOM（后台会话没有对话视图，DOM 通知行根本不存在）。
-   性能契约（与官方 turnOutline 同款）：无关事件返回同一引用（Object.is 门控
-   → 零下游工作）；每轮次边界至多一条极小变更帧；状态恒为平面对象，不进
-   会话列表摘要（summary:false），列表行保持轻量。 */
-export const CTB_TURN_END_KEY = 'ctbTurnEnd'
-export const ctbTurnEndDefinition = {
-  key: CTB_TURN_END_KEY,
-  stateVersion: 1,
-  /* 运行时契约只调用 .parse（鸭子类型）：状态由本折叠构造、恒合法，恒等
-     校验即可，免去为插件引入 zod 依赖。 */
-  stateSchema: { parse: (value) => value },
-  init: () => ({ turn: -1, seq: 0, time: 0, truncated: false }),
-  apply: (state, event) => {
-    if (event.type === 'turn/end') {
-      const turn = event.data?.turn ?? -1
-      const truncated = event.data?.reason?.kind === 'max-tokens'
-      if (state.turn === turn && state.truncated === truncated) return state
-      return { turn, seq: event.seq, time: event.time, truncated }
-    }
-    if (event.type === 'turn/start') {
-      /* 新轮次开始：上一轮的截断不再是可续信号（已续上或已有人介入）。 */
-      return state.truncated ? { ...state, truncated: false } : state
-    }
-    return state
-  },
-  /* 客户端可见面：恒等视图。summary:false = 不进列表行摘要载荷。 */
-  wire: {
-    viewSchema: { parse: (value) => value },
-    view: (state) => state,
-    summary: false,
-  },
-}
-
 const STATE_FILE = join(homedir(), '.dsh', 'titlebar-tools-web.json')
 const DEFAULT_LAN_PORT = 3080
 
@@ -1490,7 +1453,7 @@ export function apply(ctx) {
   }), 'titlebar-tools: GET|POST /titlebar-tools/snippets')
 
   /* 路由 6  GET/POST /titlebar-tools/prefs —— 功能开关跨端同步。
-     功能开关是「服务级观点」（auto-continue / 片段 / 通知…开不开），
+     功能开关是「服务级观点」（片段 / 通知…开不开），
      同一服务的两端（桌面 127.0.0.1 / 手机 10.x.x.x，origin 分区各有一份
      localStorage，端口漂移桌面自己都丢）口径应一致。与片段库同构：
      宿主只做白名单化事实存储（~/.dsh/titlebar-tools-prefs.json，0o600），
@@ -1609,20 +1572,4 @@ export function apply(ctx) {
 
   /* 服务器切换（换心不换皮）：清单 / 预检 / 解析 / 导出路由。 */
   applyServerSwitcher(ctx)
-
-  /* 服务：ctbTurnEnd 会话投影（自动继续后台监控的信号源）。以子 fiber
-     插件承载——cordis 的服务属性访问是铁律（未 inject 声明即抛错），且
-     inject 声明在缺失服务上会让 fiber 永久 pending；子插件自带 inject，
-     老运行时上只有这个子 fiber 挂起（投影缺席 = 功能静默降级），主插件
-     与全部路由分毫不动。注册生命周期挂子 fiber，随主插件卸载而注销。 */
-  ctx.plugin({
-    name: 'titlebar-tools: ctbTurnEnd projection',
-    inject: ['sessionProjections'],
-    apply: (pctx) => {
-      pctx.effect(() => {
-        const handle = Promise.resolve(pctx.sessionProjections.register(ctbTurnEndDefinition))
-        return () => { void handle.then((h) => h?.dispose?.(), () => {}) }
-      }, 'titlebar-tools: ctbTurnEnd projection register')
-    },
-  })
 }

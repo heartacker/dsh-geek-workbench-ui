@@ -1,3 +1,9 @@
+## [1.32.0] - 2026-12-17
+
+### 移除
+
+- **输出截断自动继续（auto-continue）整套下线**：desktop profile 已安装独立插件 `dsh-client-auto-continue`（`dsh plugin --profile desktop add dsh-client-auto-continue`），功能重叠，本插件的实现退出——删除 `client.autocontinue.js`（前台通知行 + 后台状态线双通路）、设置中心「输出截断自动继续」开关、宿主半 ctbTurnEnd 会话投影（`index.js` 的信号源服务与导出）及 `test/autocontinue-projection.mjs`；`package.json` 同步清理导出 / files / check / test 引用。自动继续此后由独立插件负责，其余功能不受影响；旧设置键留在用户本地不清理（未知 id 天然忽略）。
+
 ## [1.31.0] - 2026-12-17
 
 ### 新功能
