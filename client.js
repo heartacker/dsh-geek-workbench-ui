@@ -3393,11 +3393,43 @@
           document.body.appendChild(bar)
           document.body.appendChild(tabMenu)
           document.body.appendChild(childMenu)
+          /* ---- DSH NEXT 桌面壳的原生「重启」顶栏按钮让位 ----
+             .dshDesktopTopbarRestart（topbarRestart 设置默认开启）落在
+             控件条 right:148px 保留区内沿，实测其左缘到窗口右缘的超出
+             部分写进 --dsh-ctb-cap-reserve；按钮不存在/被关闭/非桌面端
+             时回 0，布局与旧版逐像素一致。 */
+          /* 1.29.7:让位变量随按钮增删/缩放即时跟随。 */
+          const restartReserveTimers = []
+          let restartReserveRaf = 0
+          let restartReserveObserver = null
+          const syncRestartReserve = () => {
+            if (mode !== 'desktop') return
+            const el = document.querySelector('.dshDesktopTopbarRestart, .dshDesktopTopbarRestartButton')
+            let reserve = 0
+            if (el !== null) {
+              const rect = el.getBoundingClientRect()
+              if (rect.width > 0) reserve = Math.max(0, Math.ceil(window.innerWidth - rect.left) - 148 + 6)
+            }
+            root.style.setProperty('--dsh-ctb-cap-reserve', reserve + 'px')
+          }
+          const scheduleRestartReserve = () => {
+            if (restartReserveRaf !== 0) return
+            restartReserveRaf = requestAnimationFrame(() => { restartReserveRaf = 0; syncRestartReserve() })
+          }
+          syncRestartReserve()
+          for (const ms of [300, 1200, 3000]) restartReserveTimers.push(setTimeout(syncRestartReserve, ms))
+          window.addEventListener('resize', syncRestartReserve)
+          if (mode === 'desktop') {
+            /* 顶栏按钮随桌面设置增删：根子树变化时合并到帧回调兜底。 */
+            restartReserveObserver = new MutationObserver(scheduleRestartReserve)
+            restartReserveObserver.observe(root, { childList: true, subtree: true })
+          }
           /* tab 条右界 = 靠右控件条的左缘（窗口/控件条宽度变化时跟随）。 */
           const syncTabsRight = () => {
             if (bar.offsetWidth === 0) {
-              /* 控件条在窄窗口隐藏：tab 条（只剩 ⋯）让位到 WCO 按钮前。 */
-              tabsStrip.style.right = '150px'
+              /* 控件条在窄窗口隐藏：tab 条（只剩 ⋯）让位到 WCO 按钮前
+                 （原生重启按钮在位时同步让位）。 */
+              tabsStrip.style.right = 'calc(150px + var(--dsh-ctb-cap-reserve, 0px))'
               return
             }
             const rect = bar.getBoundingClientRect()
@@ -3447,6 +3479,11 @@
             for (const t of burstTimers) clearTimeout(t)
             burstTimers.clear()
             for (const t of winTitleTimers) clearTimeout(t)
+            for (const t of restartReserveTimers) clearTimeout(t)
+            if (restartReserveRaf !== 0) { cancelAnimationFrame(restartReserveRaf); restartReserveRaf = 0 }
+            if (restartReserveObserver !== null) restartReserveObserver.disconnect()
+            window.removeEventListener('resize', syncRestartReserve)
+            root.style.removeProperty('--dsh-ctb-cap-reserve')
             delete root.dataset.ctbScheme
             delete root.dataset.ctbAlert
             /* 脚皮肤变量已随 syncTabSkin 废除；旧实例升级残留这里顺手清。 */
@@ -3482,7 +3519,6 @@
             connectPanel.remove()
             settingsPanel.remove()
             monitorPanel.remove()
-            element.remove()
             if (manifestLink !== null) manifestLink.remove()
             /* 还原自建的标题栏语义（HMR 重载会先清理再重挂）。 */
             if (selfTitlebar) {

@@ -4,7 +4,11 @@
     /* 样式模块：标题栏 / tab 条 / 菜单 / 监控面板 全部 CSS（纯数据）。 */
     const CSS = [
       '.dsh-ctb-bar {',
-      '  position: fixed; top: 0; right: 148px;',
+      /* --dsh-ctb-cap-reserve：桌面壳原生「重启」顶栏按钮（DSH NEXT 起
+         常驻窗口控件区内沿）占用的额外宽度，client.js 实测后补给；
+         按钮不存在或已关闭时为 0px，布局与旧版完全一致。web/wco 模式
+         的定位规则会整体覆盖 right，不受该变量影响。 */
+      '  position: fixed; top: 0; right: calc(148px + var(--dsh-ctb-cap-reserve, 0px));',
       '  z-index: 1100;',
       '  height: var(--dsh-windows-titlebar-height, 40px);',
       '  display: flex; align-items: center; gap: 2px;',
