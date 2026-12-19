@@ -49,10 +49,18 @@
         zh: '工作区折叠按钮', en: 'Workspace tree collapse',
         descZh: '左栏「工作区」标题行搜索钮左边补「折叠」钮：一键收起全部已展开的工作区分组（再点恢复折叠前状态），官方三钮原位不动',
         descEn: 'Adds a collapse-all button left of the sidebar Workspaces search that folds every expanded group (click again to restore)' },
+      { id: 'composer-row', group: 'ui', instant: true,
+        zh: '输入工具行不换行', en: 'Single-line composer toolbar',
+        descZh: '窄卡上官方会把片段 / 模型 / 发送折到第二行——改回单行：先逐级收纳（片段收成图标、间距收紧），真放不下行内横滑兜底，永不折行',
+        descEn: 'Keep the composer toolbar on one line on narrow cards: the snippet button collapses to its icon and gaps tighten first, extreme narrow scrolls instead of wrapping' },
       { id: 'win-title', group: 'ui', instant: true,
         zh: '窗口标题同步', en: 'Window title sync',
         descZh: '窗口标题跟随当前会话名',
         descEn: 'Keep the window title in sync with the current session' },
+      { id: 'tb-drag', group: 'ui', instant: true,
+        zh: '标题栏空白区拖拽', en: 'Blank-area window drag',
+        descZh: '会话头整行与控件条 / Tab 条的空白处都能拖动窗口（官方只在 macOS 开放整行契约，Windows 只留 40px 顶带）；关闭回到官方原状',
+        descEn: 'Drag the window from the conversation header row and blank spots of the control/tab bars (officially macOS-only; Windows ships a 40px caption band); off restores stock behavior' },
       /* hidden: 开关项不在设置中心功能页出现（标签栏细节设置统一住在
          工作区下拉「设置」组）；注册表机制照旧——持久化 / 订阅广播 /
          命令面板入口与 isEnabled 判定全部保留。 */

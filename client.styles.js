@@ -13,6 +13,8 @@
       '  height: var(--dsh-windows-titlebar-height, 40px);',
       '  display: flex; align-items: center; gap: 2px;',
       '  font-family: var(--dsw-font-family);',
+      /* 默认 no-drag（官方 40px 顶带在条外照常拖）；tb-drag 开（默认）时
+         被下方「空白区拖拽」规则整条升为 drag，按钮逐个减除。 */
       '  -webkit-app-region: no-drag;',
       '}',
       '.dsh-ctb-bar button {',
@@ -382,6 +384,7 @@
       '  height: var(--dsh-windows-titlebar-height, 40px);',
       '  display: flex; align-items: flex-end; gap: 4px;',
       '  background: transparent;',
+      /* 默认 no-drag；tb-drag 开（默认）时整条升为 drag（Tab 空档可拖）。 */
       '  -webkit-app-region: no-drag;',
       '}',
       /* 滚动视口：条子本体不滚，tab 区自己滚——工作区 / ⋯ 恒贴可视右缘。 */
@@ -878,19 +881,54 @@
       "html[data-ctb-mode='wco'] .dsh-ctb-tabs {",
       '  right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 252px);',
       '}',
-      /* WCO：空白区域可拖动窗口，交互子元素排除拖拽。 */
-      "html[data-ctb-mode='wco'] .dsh-ctb-bar,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs {",
+      /* ---- 空白区拖拽（tb-drag 开关，默认开；关 = 官方原状：仅 40px 顶带）----
+         Electron 无边框窗口没有系统标题栏，「能拖哪里」= 页面里
+         -webkit-app-region: drag 的几何并集减去 no-drag 盒（geometry, not
+         stacking：与 z 序无关，盖在上面的元素不声明 no-drag 就压不掉拖拽）。
+         官方 Windows 只把 40px 顶带（AppFrame .frame::before）划成拖拽区，
+         整行会话头契约（base.css 的 [data-window-drag] 一族）全部挂在
+         html[data-platform=darwin] 下，本插件两条又整条 no-drag——Windows
+         能拖的只剩顶带缝隙。这里补两件事：
+         1) 控件条 / Tab 条整条 drag，交互子元素减除（原 WCO 专属规则升为全模式）；
+         2) 官方 data-window-drag 契约扩到 Windows / wco：会话头（标题行 +
+            视图 tab 条）整行可拖；交互元素按 base.css 同款清单减除；
+            recall / exclude 与 portal 浮层（body 直挂层——官方 MenuSurface
+            全族尾插压人）整层 no-drag，否则浮层盖住会话头时点击被拖拽吞掉。
+         注意：.dsh-ctb-tabvp（Tab 横滑视口）刻意不排除——空白空档是 Tab 条
+         最大的可拖面；若宿主把 drag 区当非客户区吞掉滚轮横滚，把它加回
+         下方 no-drag 列表即可。 */
+      "html:not([data-ctb-no-tb-drag]):is([data-windows-titlebar], [data-ctb-mode='wco']) :where(body > :not(#root), body > [data-document-portal] > *),",
+      "html:not([data-ctb-no-tb-drag]):is([data-windows-titlebar], [data-ctb-mode='wco']) [data-window-drag-recall],",
+      "html:not([data-ctb-no-tb-drag]):is([data-windows-titlebar], [data-ctb-mode='wco']) [data-window-drag-exclude] {",
+      '  -webkit-app-region: no-drag;',
+      '}',
+      'html:not([data-ctb-no-tb-drag]):is([data-windows-titlebar], [data-ctb-mode="wco"]) :where([data-window-drag], [data-window-drag-controls]) :is(button, a, input, select, textarea, summary, [contenteditable="true"], [tabindex], [role=dialog], [role=alertdialog], [role=menu], [role=listbox], [role=tooltip], [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option], [role=checkbox], [role=radio], [role=switch], [role=slider], [role=combobox], [role=textbox]):where(:not([data-window-drag-exclude] *)) {',
+      '  -webkit-app-region: no-drag;',
+      '}',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-bar,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs {',
       '  -webkit-app-region: drag;',
       '}',
-      "html[data-ctb-mode='wco'] .dsh-ctb-bar button,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-wsbtn,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tabgroup,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tabfold,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tabfold *,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tablist,",
-      "html[data-ctb-mode='wco'] .dsh-ctb-tabs .dsh-ctb-tablist * {",
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-bar button,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs .dsh-ctb-wsbtn,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs .dsh-ctb-tabgroup,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs .dsh-ctb-tabfold,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs .dsh-ctb-tabfold *,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs .dsh-ctb-tablist,',
+      'html:not([data-ctb-no-tb-drag]) .dsh-ctb-tabs .dsh-ctb-tablist * {',
       '  -webkit-app-region: no-drag;',
+      '}',
+      /* ---- 整页防滚（桌面）：在右栏「开始」等空白处滚动滚轮，整个文档
+       * 会跟着滚动——侧栏 / 对话 / 右栏全部位移，只有 fixed 的标题栏不动
+       * （用户实测 + 前后帧差分实锤）。桌面布局本就是 100% 高的固定网格，
+       * 文档级滚动条是意外产物（视口取整 / 个别绝对定位元素外溢一小截），
+       * 直接禁掉；web 模式给 html 补了同一语义，一样受益；浏览器普通
+       * 页面（非 wco）不受此规则影响。 ---- */
+      'html[data-windows-titlebar], html[data-windows-titlebar] body {',
+      '  overflow: hidden;',
+      '}',
+      "html:not([data-ctb-no-tb-drag]):is([data-windows-titlebar], [data-ctb-mode='wco']) [data-window-drag] {",
+      '  -webkit-app-region: drag;',
       '}',
       /* 浏览器 F11 全屏：官方清掉顶带让位，控件条/标签条同步隐藏（沉浸）。 */
       "html[data-ctb-mode='web'][data-fullscreen] .dsh-ctb-bar,",

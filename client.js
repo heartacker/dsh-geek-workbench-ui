@@ -87,6 +87,11 @@
         const snippets = await require.async('./client.snippets.js')
         snippets.init(ctx, settings)
         historyMod.init(ctx, settings)
+        /* 输入工具行不换行：窄卡上官方会把右组折到第二行（模型位收图标后
+           仍放不下时），本插件自己的「片段」触发钮又常把行推过临界——
+           纯 CSS 单行化 + 逐级收纳 + 横滑兜底（详见模块头注释）。 */
+        const composerRow = await require.async('./client.composerrow.js')
+        composerRow.init(ctx, settings)
         let PY = null
         try { PY = await require.async('./client.pinyin.js') } catch { /* 拼音库缺失：仅原文匹配 */ }
         chatWidth.init(ctx, settings)
@@ -1871,6 +1876,10 @@
               else if (event.key === 'Escape') { event.preventDefault(); cancel() }
             })
             input.addEventListener('blur', commit)
+            /* 滚轮即收笔：wheel 不触发 blur，重命名输入框会在慢加载期间
+               挂死在顶带上（v1.34.1）——捕获期一次性监听，Esc 已取消时
+               commit 的 renamingId 守卫天然吞掉这次误触发。 */
+            window.addEventListener('wheel', () => { commit() }, { capture: true, passive: true, once: true })
             input.addEventListener('contextmenu', (event) => event.stopPropagation())
             label.replaceWith(input)
             input.focus()
@@ -3439,6 +3448,7 @@
             bellButton.toggleAttribute('data-ctb-feat-off', off('notify'))
             monitorPanel.toggleAttribute('data-ctb-feat-off', off('notify'))
             root.toggleAttribute('data-ctb-no-sidebar-status', off('sidebar-status'))
+            root.toggleAttribute('data-ctb-no-tb-drag', off('tb-drag'))
             if (off('outline')) outline.setPinned(false)
             if (off('notify')) closeMonitor()
             renderMenu()
