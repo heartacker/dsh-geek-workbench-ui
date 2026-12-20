@@ -2,7 +2,7 @@
  * 设置模块（client.settings.js）的独立测试（无测试框架，node 直接运行）：
  *   node test/settings.mjs
  * 覆盖：
- *   - 默认全开 + 未知 id 前向兼容（一律 true）；
+ *   - 默认全开（defOff 功能除外）+ 未知 id 前向兼容（一律 true）；
  *   - setEnabled / toggle：状态切换、持久化写入、订阅广播与退订；
  *   - 持久化可恢复：同一 localStorage 下新模块实例读到上次的关闭集；
  *   - 脏 JSON / 非法结构回退全默认；关闭集中的未知 id 读取时忽略；
@@ -37,10 +37,25 @@ const loadSettings = async () => {
 /* ── 1. 默认全开 + 未知 id 前向兼容 ───────────────────────────── */
 {
   const api = await loadSettings()
-  for (const f of api.FEATURES) assert.equal(api.isEnabled(f.id), true, f.id + ' 默认应开启')
+  for (const f of api.FEATURES) {
+    assert.equal(api.isEnabled(f.id), f.defOff === true ? false : true,
+      f.id + (f.defOff === true ? ' 默认应关闭（defOff）' : ' 默认应开启'))
+  }
   assert.equal(api.isEnabled('no-such-feature'), true, '未知 id 一律 true')
   assert.equal(store.has(api.STORAGE_KEY), false, '无改动不落盘')
   console.log('ok  defaults + unknown id')
+}
+
+/* ── 1b. defOff（默认关）：动过才生效，reset 回默认 ───────────── */
+{
+  const api = await loadSettings()
+  assert.equal(api.isEnabled('nextlan-yield'), false, 'defOff：未动过 = 关（原始兜底默认）')
+  api.setEnabled('nextlan-yield', true)
+  assert.equal(api.isEnabled('nextlan-yield'), true, '显式打开后生效')
+  assert.equal(api.isEnabled('nextlan-yield'), api.isEnabled('nextlan-yield'), '重复读稳定')
+  api.reset()
+  assert.equal(api.isEnabled('nextlan-yield'), false, 'reset 回出厂默认关')
+  console.log('ok  defOff default-off semantics')
 }
 
 /* ── 2. toggle / setEnabled：状态、持久化、订阅广播、退订 ─────── */
@@ -144,7 +159,10 @@ const loadSettings = async () => {
   api.subscribe(() => { notified = true })
   api.reset()
   assert.equal(notified, true, 'reset 应广播')
-  for (const f of api.FEATURES) assert.equal(api.isEnabled(f.id), true, f.id)
+  for (const f of api.FEATURES) {
+    assert.equal(api.isEnabled(f.id), f.defOff === true ? false : true,
+      f.id + (f.defOff === true ? '（defOff 重置后回默认关）' : ''))
+  }
   assert.equal(store.has('dsh-ctb-notify'), false, 'reset 应清理旧键')
   console.log('ok  reset')
 }

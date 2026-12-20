@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
-import { authzBlockedHtml, authzBlockReason, authzCodeState, authzWaitingHtml, clientIpOf, createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, makeAuthzCode, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeAuthzCodes, sanitizeAuthzSessions, sanitizeInputHist, sanitizeMobileKeys, sanitizePrefs } from '../index.js'
+import { authzBlockedHtml, authzBlockReason, authzCodeState, authzWaitingHtml, clientIpOf, createForwarderServer, createRateLimiter, currentIpv4s, deepLinkSuffix, makeAuthzCode, mobileEntryRejectionHtml, mobileKeyExpired, mobileKeyExpiresAt, MOBILE_KEY_IDLE_MS, resolveNetworks, rewriteAuthorityHeaders, sanitizeAuthzCodes, sanitizeAuthzSessions, sanitizeInputHist, sanitizeMobileKeys, sanitizePrefs, STABLE_COOKIE_NAME, stableCookieHeader, stableExemptRequest, stableKeyValid } from '../index.js'
 
 const listen = (server, host, port) => new Promise((resolve, reject) => {
   server.once('error', reject)
@@ -394,6 +394,62 @@ const roundTrip = (port, path, headers, method, body) => new Promise((resolve, r
     upstream.close()
   }
   console.log('ok  转发器 IP 门禁 + 敲门豁免 + XFF')
+}
+
+/* ── 9b. 稳定钥匙豁免：访客「断开」不连坐稳定收藏 ──────────────────── */
+{
+  const now = 3_000_000_000 /* 拨到正数纪元：30 天前的时间戳为正，能表达「闲置失效」 */
+  const keys = [
+    { id: 'dev-a', label: '手机', key: 'k-live-aaaaaaaaaaaaaaaaaaaa', createdAt: 0, lastUsedAt: now - 1000, lastIp: '' },
+    { id: 'dev-b', label: '旧机', key: 'k-dead-bbbbbbbbbbbbbbbbbbb', createdAt: now - MOBILE_KEY_IDLE_MS - 5000, lastUsedAt: 0, lastIp: '' },
+  ]
+  /* dev-b 从未使用：expiresAt = createdAt + 30d < now → 闲置失效。 */
+  const live = keys[0]
+  const dead = keys[1]
+  assert.equal(mobileKeyExpired(live, now), false)
+  assert.equal(mobileKeyExpired(dead, now), true, 'fixture：dev-b 已闲置失效')
+
+  assert.equal(stableKeyValid('k-live-aaaaaaaaaaaaaaaaaaaa', keys, now), true, '有效钥匙命中')
+  assert.equal(stableKeyValid('k-dead-bbbbbbbbbbbbbbbbbbb', keys, now), false, '闲置失效钥匙不算有效')
+  assert.equal(stableKeyValid('k-wrong-ccccccccccccccccccc', keys, now), false, '错钥匙不算有效')
+  assert.equal(stableKeyValid('', keys, now), false)
+  assert.equal(stableKeyValid('k-live-aaaaaaaaaaaaaaaaaaaa', [], now), false, '零钥匙 = 全不豁免')
+
+  assert.equal(stableExemptRequest({ url: '/titlebar-tools/mobile-entry?key=k-live-aaaaaaaaaaaaaaaaaaaa', headers: {} }, keys, now), true, '跳板首跳有效 key 豁免')
+  assert.equal(stableExemptRequest({ url: '/titlebar-tools/mobile-entry?key=k-dead-bbbbbbbbbbbbbbbbbbb', headers: {} }, keys, now), false, '失效 key 首跳不豁免')
+  assert.equal(stableExemptRequest({ url: '/?token=x', headers: { cookie: STABLE_COOKIE_NAME + '=k-live-aaaaaaaaaaaaaaaaaaaa' } }, keys, now), true, '有效 Cookie 豁免（任意路径）')
+  assert.equal(stableExemptRequest({ url: '/?token=x', headers: { cookie: STABLE_COOKIE_NAME + '=k-dead-bbbbbbbbbbbbbbbbbbb' } }, keys, now), false, '失效钥匙的 Cookie 不豁免')
+  assert.equal(stableExemptRequest({ url: '/?token=x', headers: { cookie: 'other=1; ' + STABLE_COOKIE_NAME + '=k-live-aaaaaaaaaaaaaaaaaaaa; x=2' } }, keys, now), true, '多段 Cookie 中识别稳定凭据')
+  assert.equal(stableExemptRequest({ url: '/?token=x', headers: {} }, keys, now), false, '无凭据不豁免')
+  assert.equal(stableExemptRequest({ url: '/titlebar-tools/mobile-entry' }, keys, now), false, '跳板无 key 不豁免')
+  assert.equal(stableExemptRequest(null, keys, now), false)
+  assert.equal(stableExemptRequest({ url: '/', headers: {} }, null, now), false)
+  assert.ok(stableCookieHeader('k-live-aaaaaaaaaaaaaaaaaaaa').startsWith(STABLE_COOKIE_NAME + '=k-live'), 'Cookie 头形态（HttpOnly 同名）')
+  assert.ok(stableCookieHeader('k').includes('HttpOnly'), 'Cookie 必须HttpOnly')
+
+  /* 端到端：门禁拦 127.0.0.1，exempt 按稳定 Cookie 放行（复刻 createAuthzGate
+     的 exempt 面；isBlocked 命中路径与 §9 相同）。 */
+  const upstream = createServer((req, res) => { req.resume(); req.on('end', () => res.end('ok')) })
+  await listen(upstream, '127.0.0.1', 0)
+  const gate = {
+    isBlocked: (ip) => (ip === '127.0.0.1' ? 'revoked' : null),
+    exempt: (req) => stableExemptRequest(req, keys, now),
+    track: () => {},
+  }
+  const forwarder = createForwarderServer(upstream.address().port, gate)
+  await listen(forwarder, '127.0.0.1', 0)
+  try {
+    const blocked = await roundTrip(forwarder.address().port, '/?token=x', { host: 'x' }, 'GET')
+    assert.equal(blocked.status, 403, '无稳定凭据：断开的访客仍被拦')
+    const passed = await roundTrip(forwarder.address().port, '/?token=x', { host: 'x', cookie: STABLE_COOKIE_NAME + '=k-live-aaaaaaaaaaaaaaaaaaaa' }, 'GET')
+    assert.equal(passed.status, 200, '持有效稳定钥匙 Cookie：门禁豁免放行')
+    const entry = await roundTrip(forwarder.address().port, '/titlebar-tools/mobile-entry?key=k-live-aaaaaaaaaaaaaaaaaaaa', { host: 'x' }, 'GET')
+    assert.equal(entry.status, 200, '跳板首跳（有效 key）豁免门禁')
+  } finally {
+    forwarder.close()
+    upstream.close()
+  }
+  console.log('ok  稳定钥匙豁免（访客断开不连坐）')
 }
 
 /* ── 10. 功能开关意见白名单化（纯函数） ────────────────────────────── */

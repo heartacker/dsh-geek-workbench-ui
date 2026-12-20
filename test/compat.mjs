@@ -7,7 +7,8 @@
  *     对象行 / 字符串行 / 畸形行容错、前缀完整性；
  *   - liveshareActive：Remote 命名空间在场 / 缺席 / cordis 守卫抛错；
  *   - init 运行态：观看页 + 官方模块快照、懒取容错；
- *   - sharePolicy：hide / trim / full 决策矩阵。
+ *   - sharePolicy：hide / trim / full 决策矩阵；
+ *   - nextLanFromState / nextLanPolicy：内建 LAN 状态裁剪与让位决策。
  */
 import assert from 'node:assert/strict'
 
@@ -18,7 +19,7 @@ globalThis.__ModuleLoader__ = { load(def) { moduleDef = def } }
 await import(new URL('../client.compat.js', import.meta.url).href)
 assert.ok(moduleDef !== null, 'client.compat.js 必须向 __ModuleLoader__ 注册定义')
 const compat = moduleDef.factory()
-for (const key of ['init', 'isViewerPage', 'isViewer', 'manifestHasId', 'officialRemoteConnection', 'official', 'liveshareActive', 'liveshare', 'sharePolicy', 'summarizeShares']) {
+for (const key of ['init', 'isViewerPage', 'isViewer', 'manifestHasId', 'officialRemoteConnection', 'official', 'liveshareActive', 'liveshare', 'sharePolicy', 'nextLanFromState', 'nextLanPolicy', 'summarizeShares']) {
   assert.equal(typeof compat[key], 'function', `导出必须包含 ${key}`)
 }
 assert.ok(Array.isArray(compat.LS_SHARE_LABELS), '导出必须包含 LS_SHARE_LABELS 数组')
@@ -107,6 +108,30 @@ assert.ok(Array.isArray(compat.LS_SHARE_LABELS), '导出必须包含 LS_SHARE_LA
   assert.deepEqual(compat.summarizeShares([], now), { total: 0, online: 0, expired: 0, writing: 0 })
   assert.ok(Array.isArray(compat.LS_SHARE_LABELS) && compat.LS_SHARE_LABELS.includes('分享') && compat.LS_SHARE_LABELS.includes('Share'), '八语文案至少含 zh/en')
   console.log('ok  summarizeShares / LS_SHARE_LABELS')
+}
+
+/* ── 7. nextLanFromState / nextLanPolicy ─────────────────────── */
+{
+  const readyState = {
+    preferences: { browserAccess: true, networkExposure: 'lan' },
+    lan: { state: 'ready', actualPort: 8443, addresses: ['10.0.0.2', '192.168.1.5'], caFingerprint: 'AB:CD' },
+  }
+  const readyLinks = { localUrl: 'http://127.0.0.1:57773/', lanUrls: ['https://10.0.0.2:8443/', 'https://192.168.1.5:8443/'] }
+  const parsed = compat.nextLanFromState(readyState, readyLinks)
+  assert.deepEqual(parsed, { ready: true, urls: readyLinks.lanUrls, addresses: ['10.0.0.2', '192.168.1.5'], port: 8443, fingerprint: 'AB:CD' })
+  assert.equal(compat.nextLanFromState(null, readyLinks), null, 'state 缺席')
+  assert.equal(compat.nextLanFromState({}, readyLinks), null, 'preferences / lan 缺席')
+  assert.equal(compat.nextLanFromState({ preferences: {}, lan: {} }, readyLinks), null, '键不全')
+  assert.equal(compat.nextLanFromState({ preferences: { browserAccess: true, networkExposure: 'loopback' }, lan: readyState.lan }, readyLinks), null, '未开 LAN 暴露')
+  assert.equal(compat.nextLanFromState(readyState, { localUrl: 'http://127.0.0.1:57773/', lanUrls: ['http://10.0.0.2:8443/'] }), null, '非 https 的 lanUrls 不算就绪')
+  assert.equal(compat.nextLanFromState(readyState, null), null, 'links 缺席 = 没有 url')
+  assert.equal(compat.nextLanFromState({ preferences: { browserAccess: true, networkExposure: 'lan' }, lan: { state: 'inactive', actualPort: 0, addresses: [] } }, readyLinks), null, 'lan 未就绪')
+  assert.equal(compat.nextLanFromState({ preferences: { browserAccess: true, networkExposure: 'lan' }, lan: { state: 'failed', actualPort: 8443 } }, readyLinks), null, 'lan 失败态')
+  assert.equal(compat.nextLanPolicy({}), 'full', '缺省 = 原始兜底')
+  assert.equal(compat.nextLanPolicy({ ready: true }), 'full', '只就绪不让位')
+  assert.equal(compat.nextLanPolicy({ yieldOn: true }), 'full', '只开开关没探测到')
+  assert.equal(compat.nextLanPolicy({ ready: true, yieldOn: true }), 'guide')
+  console.log('ok  nextLanFromState / nextLanPolicy')
 }
 
 console.log('compat: 全部通过')

@@ -4,3 +4,5 @@ node_modules/
 Thumbs.db
 package-lock.json
 .local/
+demos/capsule-rail-demo.html
+.serena/

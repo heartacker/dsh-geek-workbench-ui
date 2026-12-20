@@ -55,6 +55,11 @@
  *   （钥匙即凭据，错钥匙 403）；403 / 429 一律回手机友好引导页
  *   （mobileEntryRejectionHtml：固定文案、深浅色自适应、零外部资源，
  *   绝不回显 key / IP 等请求细节）。
+ *   认证成功额外种 HttpOnly 凭据 Cookie `dsh-ctb-stable=<key>`（30 天
+ *   Max-Age，随钥匙滚动续期）：转发器门禁见有效稳定钥匙（Cookie 或跳板
+ *   首跳 ?key=）即豁免——访客「断开」只拦临时访客，不连坐这台设备的
+ *   收藏链接；断稳定设备仍走每把钥匙的「吊销」（吊销 / 闲置失效后
+ *   Cookie 即废，门禁每请求按当前钥匙状态复核）。
  *
  * 路由 2.6/2.7  GET /titlebar-tools/authz-entry?code=… / authz-poll?code=…
  *   授权接入（临时访客批准制）：本机生成一次性授权码（10 分钟）→ 访客
@@ -63,7 +68,8 @@
  *   cookie 与直接扫 token 码完全一致）；「拒绝」回终态页。已授会话默认
  *   4 小时，本机随时断开——转发器 IP 门禁（createForwarderServer 的
  *   gate）对撤销 / 到期访客的 HTTP 与 WS 升级一律 403，活 WS socket 即
- *   断；authz-* 路径为敲门通道，豁免门禁（被断开的访客仍可重新申请）。
+ *   断；authz-* 路径为敲门通道，豁免门禁（被断开的访客仍可重新申请）；
+ *   持有效稳定收藏钥匙的请求同样豁免（见路由 2.5 的凭据 Cookie）。
  *
  * 另含服务器切换（「换心不换皮」）路由组 /titlebar-tools/server-switcher*：
  *   清单 CRUD / token 解析 / 预检 / 导出，实现与说明见 serverswitch.js。
@@ -354,6 +360,57 @@ export const mobileKeyExpiresAt = (entry) =>
 /** 纯函数供测试：钥匙当下是否已闲置失效。 */
 export const mobileKeyExpired = (entry, now = Date.now()) => mobileKeyExpiresAt(entry) <= now
 
+/* ── 稳定钥匙豁免（访客门禁不连坐）──
+   「授权接入」的断开按 IP 拦截，是为了掐断临时访客；但同一台手机可能
+   同时持有稳定收藏钥匙（独立信任层：单独吊销、30 天滚动续期）——
+   断开访客不应把这台设备的收藏链接一起按死。判定：请求携带有效稳定
+   凭据（mobile-entry 首跳的 ?key=，或跳板成功后种下的 Cookie）即豁免
+   访客门禁；钥匙吊销 / 闲置失效后豁免即时消失，断稳定设备仍走吊销。 */
+
+/** 稳定凭据 Cookie 名：跳板认证成功后种下（HttpOnly，随钥匙吊销失效）。 */
+export const STABLE_COOKIE_NAME = 'dsh-ctb-stable'
+
+/** 纯函数供测试：provided 是否命中一把未失效的设备钥匙（恒时比较）。 */
+export const stableKeyValid = (provided, keys, now = Date.now()) => {
+  if (typeof provided !== 'string' || provided === '' || Array.isArray(keys) === false) return false
+  for (const entry of keys) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (keyMatches(provided, entry.key) === true) return mobileKeyExpired(entry, now) === false
+  }
+  return false
+}
+
+/** 纯函数供测试：该请求是否凭有效稳定凭据豁免访客门禁——
+ *  ① mobile-entry 首跳携带有效 ?key=（处理器随即种 Cookie）；
+ *  ② 任意路径携带有效 dsh-ctb-stable Cookie（跳板 302 时种下）。 */
+export const stableExemptRequest = (req, keys, now = Date.now()) => {
+  try {
+    if (req === null || typeof req !== 'object' || Array.isArray(keys) === false || keys.length === 0) return false
+    let url
+    try { url = new URL(req.url ?? '/', 'http://localhost') } catch { return false }
+    if (url.pathname === '/titlebar-tools/mobile-entry') {
+      const provided = url.searchParams.get('key') ?? ''
+      if (provided !== '' && stableKeyValid(provided, keys, now) === true) return true
+    }
+    const cookie = req.headers?.cookie
+    if (typeof cookie !== 'string' || cookie === '') return false
+    for (const part of cookie.split(';')) {
+      const eq = part.indexOf('=')
+      if (eq <= 0) continue
+      if (part.slice(0, eq).trim() !== STABLE_COOKIE_NAME) continue
+      let value = ''
+      try { value = decodeURIComponent(part.slice(eq + 1).trim()) } catch { return false }
+      return value !== '' && stableKeyValid(value, keys, now)
+    }
+    return false
+  } catch { return false }
+}
+
+/** 跳板认证成功后的 Set-Cookie 值：随钥匙滚动续期（30 天 Max-Age，
+ *  门禁每请求仍按当前钥匙状态复核——吊销 / 失效后 Cookie 即成废纸）。 */
+export const stableCookieHeader = (key) =>
+  STABLE_COOKIE_NAME + '=' + encodeURIComponent(key) + '; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict'
+
 /** 读设备钥匙（解密感知）：桌面壳下 `mobileKeysEnc`（safeStorage 密文）
  *  为权威；明文 `mobileKeys` 存在且加密可用时惰性迁移（密文落盘并清除
  *  明文字段——包括旧单钥匙 `mobileKey`，否则加密形同虚设）；解密失败
@@ -622,7 +679,10 @@ export function createForwarderServer(targetPort, gate = null) {
     /* 敲门通道豁免：授权入口 / 轮询永远放行——被断开的访客必须还能
        重新申请授权，否则「接受后再断开」就成了死局。 */
     const openDoor = typeof req.url === 'string' && req.url.startsWith('/titlebar-tools/authz-')
-    if (gate !== null && !openDoor && clientIp !== undefined) {
+    /* 稳定钥匙豁免：持有效设备凭据（Cookie / 跳板首跳）的请求不算访客。 */
+    const exempt = openDoor === true
+      || (gate !== null && typeof gate.exempt === 'function' && gate.exempt(req) === true)
+    if (gate !== null && !exempt && clientIp !== undefined) {
       const reason = gate.isBlocked(clientIp)
       if (reason !== null) {
         res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
@@ -660,7 +720,8 @@ export function createForwarderServer(targetPort, gate = null) {
       return
     }
     const clientIp = normalizeLocalAddress(req.socket.remoteAddress)
-    if (gate !== null && clientIp !== undefined) {
+    const exempt = gate !== null && typeof gate.exempt === 'function' && gate.exempt(req) === true
+    if (gate !== null && !exempt && clientIp !== undefined) {
       const reason = gate.isBlocked(clientIp)
       if (reason !== null) {
         socket.write('HTTP/1.1 403 Forbidden\r\ncontent-type: text/html; charset=utf-8\r\nconnection: close\r\n\r\n')
@@ -903,6 +964,9 @@ function createAuthzGate() {
   const liveSockets = new Map()
   return {
     isBlocked(ip) { return authzBlockReason(readAuthz().sessions, ip) },
+    /* 稳定钥匙豁免：持有效设备钥匙（Cookie 或跳板首跳）的请求不算访客，
+       不吃「断开」的 IP 拦截——断稳定设备走每把钥匙的「吊销」。 */
+    exempt(req) { return stableExemptRequest(req, readMobileKeys()) },
     track(ip, socket) {
       let set = liveSockets.get(ip)
       if (set === undefined) { set = new Set(); liveSockets.set(ip, set) }
@@ -1245,6 +1309,10 @@ export function apply(ctx) {
       }
       mobileEntryLimiter.reset(clientIp)
       touchMobileKey(matched.id, matched.key, clientIp)
+      /* 种稳定凭据 Cookie：此后该设备的请求凭 Cookie 豁免访客门禁——
+         「断开」只拦临时访客，不再连坐这台设备的收藏链接（吊销钥匙
+         或钥匙闲置失效后 Cookie 即失效，门禁每请求复核）。 */
+      res.setHeader('set-cookie', stableCookieHeader(matched.key))
       /* 相对化 302：authenticatedUrl(base) = base + /?token=…，剥掉 base
          让手机浏览器按自己拨打的地址解析——转发器已把 Host 规范化为回环，
          这里无从得知也无需得知手机侧地址。 */

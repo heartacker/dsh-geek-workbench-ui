@@ -9,6 +9,8 @@
          即以新键为准（旧键保留不删，降级安全）；
        - subscribe 广播：消费者（client.js 中央应用器、chunk 模块守卫）即时
          响应开关变化——绝大多数开关即时生效，无需刷新；
+       - defOff: true 的功能「默认关」：用户没动过（stamps 无意见）时视为
+          关闭——用于「让位官方 / 内建能力」类开关，保证未配置 = 原始兜底；
        - instant: false 的功能（如 mobile）只能启动期判定，面板标注「刷新生效」；
        - 命令面板（Ctrl+Shift+P）与设置中心本身不进注册表：兜底找回入口，
          任何组合都不能把用户锁在外面。 */
@@ -108,6 +110,10 @@
         zh: '客户端模块诊断', en: 'Client module diagnostics',
         descZh: '设置中心「诊断」页签：列出页面客户端模块装载失败项并支持一键重试（手机长按输入药丸、会话头 ⚙ 设置抽屉或地址加 #dsh-ctb-diag 打开）',
         descEn: 'Diagnostics tab in the settings center: failed client module loads with one-tap retry (long-press the mobile pill, the mobile settings sheet, or open #dsh-ctb-diag)' },
+      { id: 'nextlan-yield', group: 'func', instant: true, defOff: true,
+        zh: '连接中心让位内建 LAN HTTPS', en: 'Yield connect center to built-in LAN HTTPS',
+        descZh: 'DSH NEXT 桌面壳开启内建「局域网 HTTPS」后，临时 token 二维码收起、改显示桌面局域网直连链接（首次需信任桌面导出的 CA 证书）。默认关=原始兜底：转发器与临时码照常；内网转发、稳定收藏与授权接入始终保留',
+        descEn: 'When the DSH NEXT desktop shell runs its built-in LAN HTTPS, hide the temporary QR and show the shell direct LAN link instead (trust the exported CA first). Default off: forwarder and temporary QR stay; the LAN forwarder, stable device keys and access approvals always remain' },
       { id: 'mobile-swipe', group: 'func', instant: true,
         zh: '移动端边缘滑动', en: 'Mobile edge swipes',
         descZh: '手机浏览器左缘右滑开左栏、右缘左滑开右栏，中部快甩直开；有栏开着时反向横滑（任意位置）关闭',
@@ -182,12 +188,18 @@
       const f = REGISTRY.get(id)
       if (f === undefined) return true
       if (f.requires !== undefined && !isEnabled(f.requires)) return false
+      /* defOff（默认关）：从未被用户动过（无意见时间戳）= 关；一旦 toggle
+         过（开或关都算意见）即按常规关闭集语义走。 */
+      if (f.defOff === true && !disabled.has(id) && !Object.prototype.hasOwnProperty.call(stamps, id)) return false
       return !disabled.has(id)
     }
     const setEnabled = (id, on) => {
       if (!REGISTRY.has(id)) return
       const want = on === true
-      if (want === !disabled.has(id)) return
+      /* 同值判定用「有效状态」（含 defOff 默认关语义）：defOff 功能从未动过
+         时 off 集虽是开、有效却是关——此时 setEnabled(true) 不是同值早退，
+         必须落意见时间戳，否则永远开不起来。 */
+      if (want === (isEnabled(id) === true)) return
       if (want) disabled.delete(id)
       else disabled.add(id)
       stamps[id] = Date.now()
@@ -201,6 +213,10 @@
       const ts = Date.now()
       for (const id of disabled) stamps[id] = ts
       disabled = new Set()
+      /* defOff 功能回到出厂默认关：清掉「被打开过」的意见时间戳。 */
+      for (const f of FEATURES) {
+        if (f.defOff === true) delete stamps[f.id]
+      }
       persist()
       schedulePush()
       for (const key of Object.values(LEGACY_KEYS)) lsDel(key)

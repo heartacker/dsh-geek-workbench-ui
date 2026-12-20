@@ -71,6 +71,51 @@
       return 'full'
     }
 
+    /**
+     * DSH NEXT 内建 LAN HTTPS 状态解析（纯函数，决策输入用）：
+     * 桌面壳 renderer 桥 `desktopNext.state()`（preferences + lan 快照）与
+     * `desktopNext.browserLinks()`（localUrl + lanUrls）的组合裁剪。全字段
+     * 容错：任何形状不符 / 未就绪都返回 null——调用方视同「无内建 LAN」，
+     * 一切走原始兜底。web / PWA / 旧壳根本没有 desktopNext 全局，天然 null。
+     * @param {unknown} state desktopNext.state() 的返回（NextDesktopRuntime.state() 快照）
+     * @param {unknown} links desktopNext.browserLinks() 的返回（{ localUrl, lanUrls }）
+     * @returns {{ ready: true, urls: string[], addresses: string[], port: number, fingerprint: string } | null}
+     */
+    const nextLanFromState = (state, links) => {
+      try {
+        if (state === null || typeof state !== 'object') return null
+        const prefs = state.preferences
+        if (prefs === null || typeof prefs !== 'object') return null
+        const lan = state.lan
+        if (lan === null || typeof lan !== 'object') return null
+        if (prefs.browserAccess !== true || prefs.networkExposure !== 'lan') return null
+        if (lan.state !== 'ready') return null
+        const port = lan.actualPort
+        if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) return null
+        const urls = links !== null && typeof links === 'object' && Array.isArray(links.lanUrls)
+          ? links.lanUrls.filter((u) => typeof u === 'string' && u.startsWith('https://'))
+          : []
+        if (urls.length === 0) return null
+        const addresses = Array.isArray(lan.addresses)
+          ? lan.addresses.filter((a) => typeof a === 'string' && a !== '')
+          : []
+        const fingerprint = typeof lan.caFingerprint === 'string' ? lan.caFingerprint : ''
+        return { ready: true, urls, addresses, port, fingerprint }
+      } catch { return null }
+    }
+
+    /**
+     * 内建 LAN 让位策略（纯函数）：只有「内建 LAN 已就绪 + 用户开关打开」
+     * 才收起临时 token 二维码改出引导卡；缺一不可——默认（开关关 / 探测
+     * 不到 / 形状不符）一律 'full'，原始兜底（转发器 + 临时码）原样保留。
+     * @param {{ ready?: boolean, yieldOn?: boolean }} input
+     * @returns {'guide' | 'full'}
+     */
+    const nextLanPolicy = ({ ready = false, yieldOn = false } = {}) => {
+      if (ready === true && yieldOn === true) return 'guide'
+      return 'full'
+    }
+
     /** 官方 liveshare client 会话头分享按钮的八语 aria-label（官方
      *  locales.ts 的 header.action，0.3.0-rc.3）：命令面板直连的定位文案。 */
     const LS_SHARE_LABELS = ['分享', 'Share', '共有', 'Compartir', 'Partager', 'Teilen', 'Поделиться', 'Compartilhar']
@@ -109,6 +154,6 @@
       return viewer
     }
 
-    return { init, isViewerPage, isViewer: () => viewer, manifestHasId, officialRemoteConnection, official, liveshareActive, liveshare, sharePolicy, summarizeShares, LS_SHARE_LABELS }
+    return { init, isViewerPage, isViewer: () => viewer, manifestHasId, officialRemoteConnection, official, liveshareActive, liveshare, sharePolicy, nextLanFromState, nextLanPolicy, summarizeShares, LS_SHARE_LABELS }
   },
 })
